@@ -74,7 +74,7 @@ object Residents:
   // One resident script: where it is, what was loaded, and its history. Invocations are
   // serialised through the lock: `main` runs over shared top-level state, and two at once would
   // need the script to be written for it. `last` and `runs` are read without it by `fever ps`.
-  class Resident
+  final class Resident
     ( val path:    Text,
       val key:     Text,
       val stamps:  List[(Text, Long)],

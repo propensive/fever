@@ -68,6 +68,7 @@ object settings:
     // fever compiles Soundness idioms from Soundness's own TASTy, so it needs the same repairs.
     "-Zalias-captures",
     "-Zdiagnostic-givens",
+    "-Zdistinct-unions",
     "-Zgiven-prefixes",
     "-Zinline-source-maps",
     "-Zopaque-mutability",
@@ -84,6 +85,10 @@ object settings:
     "-preview",
     "-deprecation",
     "-Wunused:imports",
+    // `-Zdistinct-unions` reports `Nil` beside a list written as a literal, `List[Nothing]` and
+    // `List[element] & Populated`: two forms of proscenium's one opaque `List`, which inference
+    // did not merge, and which nothing needs to tell apart.
+    "-Wconf:msg=(?s)List.* and List.* cannot be told apart.*type List is opaque:s",
     "-Wimplausible-patterns",
     "-Xmax-inlines", "32",
     "-Yno-flexible-types",
@@ -168,7 +173,7 @@ object settings:
 // version. The file is read as a source, so editing it invalidates every resolution.
 object deps extends CruxModule:
   def refsFiles = Task.Sources(mill.api.BuildCtx.workspaceRoot / "etc" / "refs")
-  def declared = Seq(Pin("propensive/proscala", "3.10.0-pro-1.1.4"))
+  def declared = Seq(Pin("propensive/proscala", "3.11.0-a98892d42642338d-pro-1.3.0"))
 
   def soundness: T[String] = Task(version("soundness")())
   def pyrocosm: T[String] = Task(version("pyrocosm")())

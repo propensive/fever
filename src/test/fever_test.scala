@@ -218,4 +218,4 @@ def main(using Runtime): Unit =
       test(m"a usage error is printed after its label"):
         FeverBolts(FeverBolts.usage).label
 
-      . assert(_ == t"[↯/f.15.7]")
+      . assert(_ == t"↯/f.15.7")

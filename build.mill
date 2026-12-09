@@ -173,7 +173,7 @@ object settings:
 // version. The file is read as a source, so editing it invalidates every resolution.
 object deps extends CruxModule:
   def refsFiles = Task.Sources(mill.api.BuildCtx.workspaceRoot / "etc" / "refs")
-  def declared = Seq(Pin("propensive/proscala", "3.11.0-a98892d42642338d-pro-1.3.0"))
+  def declared = Seq(Pin("propensive/proscala", "3.11.0-162bd4b902a4d7cc-pro-1.6.5"))
 
   def soundness: T[String] = Task(version("soundness")())
   def pyrocosm: T[String] = Task(version("pyrocosm")())

@@ -114,8 +114,8 @@ object Compile:
       t":$line:$column"
 
     val severity: Text = notice.importance match
-      case Importance.Error   => t"error"
-      case Importance.Warning => t"warning"
-      case Importance.Info    => t"info"
+      case Compiler.Importance.Error   => t"error"
+      case Compiler.Importance.Warning => t"warning"
+      case Compiler.Importance.Info    => t"info"
 
     t"$file$position: $severity: ${notice.message}"

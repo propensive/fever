@@ -4,16 +4,15 @@ __Fever__ is the Scala compiler service for [Fury](https://github.com/propensive
 editors: the compiler wrapper that Fury delegates Scala edges to, and a long-running service for
 one-off compilations and other source-code operations. It implements the `lira.tool` contract of
 [LIRA](https://github.com/propensive/lira), one release per Scala version. Its design is
-[`design/fever.md`](https://github.com/propensive/lira/blob/main/design/fever.md) in the lira
-repository.
+[`doc/fever.md`](../doc/fever.md).
 
 Fever runs as an [Ethereal](https://soundness.dev/ethereal/) daemon and is a
 [Pyrocosm](https://github.com/propensive/pyrocosm) tool, so the subcommands and configuration
 files every Pyrocosm tool shares are fever's too.
 
 Fever's first working feature is **scripts**: a single file whose TEL header precedes its Scala
-source, executable directly through an interpreter directive. Its design is `fever.md` §6a and
-`fury.md` §12a in lira; the header's schema is
+source, executable directly through an interpreter directive. Its design is [`fever.md`](../doc/fever.md) §6a and
+Fury's [`fury.md`](https://github.com/propensive/fury/blob/main/doc/fury.md) §12a; the header's schema is
 [`script.schema.tel`](../src/core/resources/fever/script.schema.tel).
 
 ```text

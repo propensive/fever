@@ -1,6 +1,6 @@
 tel 1.0
 
-# The header of a Fever script (lira's fury.md §12a and fever.md §6a): the TEL document before
+# The header of a Fever script (Fury's fury.md §12a and fever.md §6a): the TEL document before
 # the `##` line that separates it from the Scala source. The vocabulary is Fury's, so that the
 # same file runs under `fury` unchanged; this base is deliberately small, and `include` (lira
 # coordinates), `require`, `artifact` and JVM options arrive as layers, each a TEL subtype step

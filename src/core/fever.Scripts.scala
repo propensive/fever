@@ -60,6 +60,10 @@ object Scripts:
     // Every invocation is the occasion to unload residents nobody has used for a while.
     Residents.daemon.sweep(Residents.now())
 
+    // The script's text, for a report of its header. Defined here, not within the handler below,
+    // where capture checking does not accept the path's decoding.
+    def source: Optional[Text] = safely(path.as[Path on Linux].read[Text])
+
     recover:
       case error: Path.Error =>
         Err.println(t"fever: $path: ${error.labelled.text}")
@@ -70,7 +74,7 @@ object Scripts:
         NoScript
 
       case error: Script.Error =>
-        report(path, safely(path.as[Path on Linux].read[Text]), error, width)
+        report(path, source, error, width)
         InvalidHeader
 
       case error: Compiler.Error =>

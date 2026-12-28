@@ -89,48 +89,61 @@ object Client uses parasite.threads, surveillance.Watcher:
     scala.caps.unsafe.unsafeAssumePure(executives.completionsExecutive)
 
   def run(): Unit =
+    // The block given to `standard` is checked as an argument, though `standard` is inline and
+    // expands it in place: it holds the `Cli`, the `Resident` and the `Monitor` which `standard`
+    // is given too, and separation checking refuses that. It is vouched pure, since `standard`
+    // does no more with it than call it.
     cli:
-      Fever.standard:
-        // `Pathname` resolves a path argument against the INVOKING shell's directory, not the
-        // daemon's, and registers filename completions for it.
-        import workingDirectories.daemonClientWorkingDirectory
+      val work: Configurator -> Execution =
+        scala.caps.unsafe.unsafeAssumePure: (configurator: Configurator) =>
+          given Configurator = configurator
+          dispatch()
 
-        arguments match
-          case ui.Run() :: rest =>
-            // Read outside `execute`, where completion mode registers it.
-            val force = ui.Force().present
+      Fever.standard(work(summon[Configurator]))
 
-            operands(rest) match
-              case Pathname(file) :: scriptArguments =>
-                script(file, scriptArguments.map(_()), force)
+// The dispatch is a method, called from the function which is vouched pure, rather than the
+// body of the `cli` block.
+private def dispatch()(using Cli, Resident, Monitor, Configurator): Execution =
+  // `Pathname` resolves a path argument against the INVOKING shell's directory, not the
+  // daemon's, and registers filename completions for it.
+  import workingDirectories.daemonClientWorkingDirectory
 
-              case _ =>
-                usage(t"fever run [--force] <file> [arguments...]")
+  arguments match
+    case ui.Run() :: rest =>
+      // Read outside `execute`, where completion mode registers it.
+      val force = ui.Force().present
 
-          case ui.Ps() :: _ => ps()
+      operands(rest) match
+        case Pathname(file) :: scriptArguments =>
+          script(file, scriptArguments.map(_()), force)
 
-          // The script's classes and state are unloaded from the daemon; the next invocation
-          // compiles nothing (the classes are cached) but loads afresh.
-          case ui.Stop() :: rest =>
-            val all = ui.All().present
+        case _ =>
+          usage(t"fever run [--force] <file> [arguments...]")
 
-            operands(rest) match
-              case Pathname(file) :: _ => stop(file)
-              case _ if all            => stopAll()
-              case _                   => usage(t"fever stop <file> | fever stop --all")
+    case ui.Ps() :: _ => ps()
 
-          // The shebang form: `#!/usr/bin/env fever` runs `fever <path> [arguments...]`, and a path
-          // as the shell resolves it — `./hello`, `scripts/hello`, `/usr/local/bin/hello` — always
-          // contains a `/`. A bare word never does, so it is always a subcommand, and a script in
-          // the working directory named like one is reached as `./name` or through `run`.
-          case (argument @ Argument(head)) :: scriptArguments if head.contains(t"/") =>
-            argument match
-              case Pathname(file) => script(file, scriptArguments.map(_()), false)
-              case _              => usage(t"fever <file> [arguments...]")
+    // The script's classes and state are unloaded from the daemon; the next invocation
+    // compiles nothing (the classes are cached) but loads afresh.
+    case ui.Stop() :: rest =>
+      val all = ui.All().present
 
-          case ui.Compile() :: _ => unimplemented(t"compile")
-          case ui.Lsp() :: _     => unimplemented(t"lsp")
-          case _                 => help()
+      operands(rest) match
+        case Pathname(file) :: _ => stop(file)
+        case _ if all            => stopAll()
+        case _                   => usage(t"fever stop <file> | fever stop --all")
+
+    // The shebang form: `#!/usr/bin/env fever` runs `fever <path> [arguments...]`, and a path
+    // as the shell resolves it — `./hello`, `scripts/hello`, `/usr/local/bin/hello` — always
+    // contains a `/`. A bare word never does, so it is always a subcommand, and a script in
+    // the working directory named like one is reached as `./name` or through `run`.
+    case (argument @ Argument(head)) :: scriptArguments if head.contains(t"/") =>
+      argument match
+        case Pathname(file) => script(file, scriptArguments.map(_()), false)
+        case _              => usage(t"fever <file> [arguments...]")
+
+    case ui.Compile() :: _ => unimplemented(t"compile")
+    case ui.Lsp() :: _     => unimplemented(t"lsp")
+    case _                 => help()
 
 // Runs a script with the invocation's streams, environment and directory — which the daemon's
 // own are not — projected once by `ambient`. Every failure `Scripts.run` anticipates is a

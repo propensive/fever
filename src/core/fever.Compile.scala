@@ -87,6 +87,11 @@ object Compile:
     ( using Monitor, System )
   :   Compiler.Process raises Compiler.Error =
 
+    // The compiler is the one in Fever's own classloader, as it was before anthology could give
+    // it a classloader of its own (Soundness 0.84.0), which is its default: the daemon holds one
+    // compiler, and a body's macros are found in Fever before they are found on the classpath.
+    given loading: Scalac.Loading = Scalac.Loading.Shared
+
     val options = (baseline + flags).map(Scalac.Option[Scalac.Versions](_))
     Scalac[3.9](options)(classpath)(Map(file -> body), out)
 

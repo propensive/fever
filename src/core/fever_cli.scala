@@ -36,7 +36,6 @@ import soundness.*
 
 // `pyrocosm.Tool` is imported explicitly, so that it outranks the `Tool` the `soundness.*`
 // wildcard exports (anthology's).
-import backstops.silentBackstop
 import interpreters.posixInterpreter
 import pyrocosm.{ambient, Tool}
 import systems.javaBaseSystem
@@ -57,14 +56,14 @@ val Fever: Tool =
         t"that compiles Scala through the lira.tool contract, one release per Scala " +
         t"version, and runs single-file Scala scripts." )
 
-// Fever's own exit statuses; the standard ones (`Tool.UsageError`, `Tool.Unimplemented`, …) are
-// Pyrocosm's, and a tool's own are numbered from 32 so that none collides with them.
-object CompileFailed extends Status(1, t"the script did not compile")
-object NoScript extends Status(3, t"the script could not be read")
-object InvalidHeader extends Status(4, t"the script's header is not valid")
-object NoEntryPoint extends Status(5, t"the script defines no `main(using Runtime): Unit`")
-object ScriptFailed extends Status(6, t"the script threw an exception")
-object NotResident extends Status(32, t"the script is not resident")
+// Fever's own exit statuses, numbered from 32 as every tool's own are. The conditions every tool
+// has are Pyrocosm's, and Fever declares none for them: a script which does not compile ends with
+// `Tool.Failed`, one which cannot be read with `Tool.Missing`, and a failure nothing here
+// anticipates with `Tool.Crashed`.
+object InvalidHeader extends Status(32, t"the script's header is not valid")
+object NoEntryPoint extends Status(33, t"the script defines no `main(using Runtime): Unit`")
+object ScriptFailed extends Status(34, t"the script threw an exception")
+object NotResident extends Status(35, t"the script is not resident")
 
 object ui:
   val Run = Subcommand("run", "compile a script, unless it is cached, and run it")
@@ -83,6 +82,10 @@ private def operands(arguments: List[Argument]): List[Argument] =
 // its state files with the default `Watcher`, and both are capabilities a definition at the top
 // level may not reach undeclared. The launcher's `fever.fever` calls `Client.run()`.
 object Client uses parasite.threads, surveillance.Watcher:
+  // What escapes a command is reported, on standard error and with `Tool.Crashed`, and never
+  // silently.
+  given Backstop = Fever.backstop
+
   // The executive supervises under the global `threads`, which its type records, while `cli`
   // takes a pure one; `Client` declares that use itself, so the capture is vouched away here.
   given executive: exoskeleton.executives.CompletionsExecutive =
@@ -148,7 +151,8 @@ private def dispatch()(using Cli, Resident, Monitor, Configurator): Execution =
 // Runs a script with the invocation's streams, environment and directory — which the daemon's
 // own are not — projected once by `ambient`. Every failure `Scripts.run` anticipates is a
 // status; anything else is a bug in Fever, and is reported with its trace rather than vanishing
-// into the daemon, under a code of its own which carries the throwable's, if it has one.
+// into the daemon, under a code of its own which carries the throwable's, if it has one, and
+// ends as every tool's unexpected failure does, with `Tool.Crashed`.
 private def script(file: Path on Local, arguments: List[Text], force: Boolean)
   ( using Cli, Resident, Monitor )
 :   Execution =
@@ -163,7 +167,7 @@ private def script(file: Path on Local, arguments: List[Text], force: Boolean)
 
       Err.println(t"fever: $file: ${code.label} ${Text(error.toString)}")
       Scripts.trace(error, width)
-      ScriptFailed
+      Tool.Crashed
 
 // The `execute` blocks live in methods of their own, as `usage` does, rather than inline in the
 // dispatch: expanded inside `standard`, a block's `Invocation` is a fresh capability the pure

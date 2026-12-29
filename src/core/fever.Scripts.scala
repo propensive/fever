@@ -41,16 +41,18 @@ import filesystemOptions.dereferenceSymlinks
 import filesystemTraversal.preOrderTraversal
 import pyrocosm.Runtime  // not `java.lang`'s, which the root import would otherwise supply
 import pyrocosm.standardRendering.given
-import pyrocosm.{Block, Classpaths, Inline, TelSyntax, TerminalRenderer, Timing, Tone}
+import pyrocosm.{Block, Classpaths, Inline, TelSyntax, TerminalRenderer, Timing, Tone, Tool}
 import systems.javaBaseSystem
 import textSanitizers.skipSanitizer
 
 // A script, end to end: read, split, validated, compiled unless cached, checked for its entry
-// point, and run with a `Runtime` made from the invocation. Every failure is a status of its own
-// (the manpage's EXIT STATUS lists them), reported on the client's stderr.
+// point, and run with a `Runtime` made from the invocation. Every failure is a status (the
+// manpage's EXIT STATUS lists them), reported on the client's stderr: Pyrocosm's where it is a
+// condition every tool has, a script which cannot be read (`Tool.Missing`) or does not compile
+// (`Tool.Failed`), and otherwise one of Fever's own.
 object Scripts:
   type Outcome =
-    Exit | NoScript.type | InvalidHeader.type | CompileFailed.type | NoEntryPoint.type |
+    Exit | Tool.Missing.type | InvalidHeader.type | Tool.Failed.type | NoEntryPoint.type |
       ScriptFailed.type
 
   def run(path: Text, arguments: List[Text], force: Boolean, width: Int)
@@ -67,11 +69,11 @@ object Scripts:
     recover:
       case error: Path.Error =>
         Err.println(t"fever: $path: ${error.labelled.text}")
-        NoScript
+        Tool.Missing
 
       case error: Io.Error =>
         Err.println(t"fever: $path: ${error.labelled.text}")
-        NoScript
+        Tool.Missing
 
       case error: Script.Error =>
         report(path, source, error, width)
@@ -79,11 +81,11 @@ object Scripts:
 
       case error: Compiler.Error =>
         Err.println(t"fever: ${error.labelled.text}")
-        CompileFailed
+        Tool.Failed
 
       case error: Async.Error =>
         Err.println(t"fever: ${error.labelled.text}")
-        CompileFailed
+        Tool.Failed
 
       case error: Launch.Error =>
         Err.println(t"fever: $path: ${error.labelled.text}")
@@ -117,12 +119,12 @@ object Scripts:
 
               invoke(Residents.daemon.admit(resident), arguments, width)
             else
-              CompileFailed
+              Tool.Failed
 
         else if cached || compile(file, parsed, entries, out, width) then
           invoke(program(out, entries), arguments, width)
         else
-          CompileFailed
+          Tool.Failed
 
   // The residents, as `fever ps` shows them: one row each, with how long it has been loaded,
   // how long since it last ran, and how many times it has.

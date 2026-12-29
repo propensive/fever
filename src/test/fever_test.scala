@@ -187,6 +187,12 @@ def main(using Runtime): Unit =
 
       . assert(_ == t"/tmp/hello:12:3: error: Not found: x")
 
+    suite(m"Exit statuses"):
+      test(m"every status of Fever's own is in 32–99, and no two are the same"):
+        pyrocosm.Harness.statuses(List(InvalidHeader, NoEntryPoint, ScriptFailed, NotResident))
+
+      . assert(_ == Nil)
+
     suite(m"Bolt codes"):
       test(m"a script with no entry point is ↯/f.15.1.1"):
         Launch.Error(Launch.Error.Reason.NoMain).bolt.text

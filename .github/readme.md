@@ -51,6 +51,13 @@ launcher), whose meanings are recorded in Pyrocosm's `bolt.tel`. A failure on ac
 such as a header which is not TEL, carries that one's code after its own,
 `↯/f.15.2/s.118.1/t.1.7`.
 
+A run ends with the script's success, `0`, or with a status which says what stopped it. Those
+every Pyrocosm tool has are Pyrocosm's: `1` when the script did not compile, `2` when the command
+line was not understood, `3` when the script could not be read, and `18` when Fever itself failed
+unexpectedly. Fever's own begin at `32`: `32` for a header which is not valid, `33` for a script
+with no `main(using Runtime): Unit`, `34` for a script which threw an exception, and `35` for
+`fever stop` of a script which is not resident. `fever help` and the manpage list them all.
+
 ## Usage
 
 ```sh

@@ -101,8 +101,8 @@ object Compile:
   // A notice reported on the client's stderr as Pyrocosm's diagnostic: the place and the
   // severity, the message with its types and code highlighted, and the lines of the script
   // around it, numbered as the script numbers them (the body keeps the file's line numbering),
-  // with the place marked. The compiler names the virtual source by its last segment alone, so
-  // the script's path is supplied.
+  // with the place marked. The compiler names the source as it was given, by the script's path,
+  // but a notice with no position (one about an option, say) names none, so the path is supplied.
   def report(notice: Compiler.Notice, file: Text, lines: List[Block.Line], width: Int)
     ( using Stdio )
   :   Unit =

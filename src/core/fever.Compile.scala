@@ -94,8 +94,7 @@ object Compile:
     // compiler, and a body's macros are found in Fever before they are found on the classpath.
     given loading: Scalac.Loading = Scalac.Loading.Shared
 
-    val options = (baseline + flags).map(Scalac.Option[Scalac.Versions](_))
-    Scalac[3.9](options)(classpath)(Map(file -> body), out)
+    Scalac[3.9](ScalacOptions.scalac(baseline + flags))(classpath)(Map(file -> body), out)
 
   // The script's lines, highlighted once for the excerpts of every notice about it.
   def lines(body: Text): List[Block.Line] = Notices.lines(body)

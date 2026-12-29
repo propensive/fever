@@ -38,7 +38,6 @@ import logging.silentLogging
 import probates.cancelProbate
 import pyrocosm.standardRendering.given
 import pyrocosm.{Block, Classpaths, Digests, Notices, ScalacOptions, TerminalRenderer}
-import systems.javaBaseSystem
 
 // Compiling a script's body: a cold compile (fever.md §1) through anthology, against the
 // classpath Fever itself runs with — the fork's standard library, Soundness, and a script's
@@ -75,8 +74,12 @@ object Compile:
   def key(text: Text, entries: List[Text]): Text =
     Digests.of(Fever.version, text, entries.join(t":"))
 
+  // Under Fever's own cache directory, which Pyrocosm places (`$XDG_CACHE_HOME/fever`). An
+  // environment which names no cache home, and no home to keep one in, is not one Fever can
+  // compile in.
   def cache(key: Text)(using Environment): Path on Linux =
-    unsafely(Xdg.cacheHome[Path on Linux] / t"fever" / t"scripts" / key)
+    Fever.cachePath(t"scripts", key).or:
+      panic(m"the environment names no directory for Fever's cache")
 
   // A completed compilation marks its directory, so that an interrupted one is not mistaken for
   // a cached result.

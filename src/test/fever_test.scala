@@ -85,24 +85,34 @@ def main(using Runtime): Unit =
       test(m"every problem with a header is reported at once"):
         capture[Script.Error](Script.parse(t"language rust\nflags -x\ncolour blue\n##\n")).reason
         match
-          case Script.Error.Reason.Invalid(rejections) => rejections.size
-          case _                                       => 0
+          case Script.Error.Reason.Invalid(_, faults) => faults.size
+          case _                                      => 0
 
       . assert(_ == 3)
 
       test(m"a header without `language` is rejected"):
         capture[Script.Error](Script.parse(t"classpath a.jar\n##\n")).reason match
-          case Script.Error.Reason.Invalid(rejections) => rejections.map(_.pointer)
-          case _                                       => Nil
+          case Script.Error.Reason.Invalid(_, faults) => faults.map(_.pointer)
+          case _                                      => Nil
 
       . assert(_ == List(t"/language"))
 
       test(m"a rejection names its line"):
         capture[Script.Error](Script.parse(t"language scala\n\ncolour blue\n##\n")).reason match
-          case Script.Error.Reason.Invalid(rejections) => rejections.map(_.span.startLine.let(_.n1))
-          case _                                       => Nil
+          case Script.Error.Reason.Invalid(_, faults) => faults.map(_.span.startLine.let(_.n1))
+          case _                                      => Nil
 
       . assert(_ == List(3))
+
+      test(m"a missing field is reported at the line of what lacks it"):
+        capture[Script.Error](Script.parse(t"language\n  flag -x\n##\n")).reason match
+          case Script.Error.Reason.Invalid(header, faults) =>
+            faults.map(pyrocosm.Tels.line(header, _))
+
+          case _ =>
+            Nil
+
+      . assert(_ == List(1))
 
       test(m"`resident` is a flag: its presence alone marks the script"):
         Script.parse(t"language scala\nresident\n##\n").header
@@ -187,6 +197,12 @@ def main(using Runtime): Unit =
 
       . assert(_ == t"/tmp/hello:12:3: error: Not found: x")
 
+    suite(m"Exit statuses"):
+      test(m"every status of Fever's own is in 32–99, and no two are the same"):
+        pyrocosm.Harness.statuses(List(InvalidHeader, NoEntryPoint, ScriptFailed, NotResident))
+
+      . assert(_ == Nil)
+
     suite(m"Bolt codes"):
       test(m"a script with no entry point is ↯/f.15.1.1"):
         Launch.Error(Launch.Error.Reason.NoMain).bolt.text
@@ -210,12 +226,12 @@ def main(using Runtime): Unit =
 
       test(m"a rejection's diagnostic is ↯/f.15.2.3, carrying TEL's code"):
         capture[Script.Error](Script.parse(t"language scala\ncolour blue\n##\n")).reason match
-          case Script.Error.Reason.Invalid(rejections) => rejections.map(_.bolt.text)
-          case _                                       => Nil
+          case Script.Error.Reason.Invalid(_, faults) => faults.map(Script.bolt(_).text)
+          case _                                      => Nil
 
       . assert(_.all(_.starts(t"↯/f.15.2.3/s.")))
 
-      test(m"a usage error is printed after its label"):
-        FeverBolts(FeverBolts.usage).label
+      test(m"a failure nothing anticipates is ↯/f.15.5, the last of Fever's codes in use"):
+        FeverBolts(FeverBolts.unanticipated).label
 
-      . assert(_ == t"↯/f.15.7")
+      . assert(_ == t"↯/f.15.5")

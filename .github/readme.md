@@ -41,7 +41,15 @@ classes with nothing compiled.
 
 A script is run by its shebang (`./hello`), as `fever ./hello`, or as `fever run hello`: a bare
 operand is a script only when it contains a `/`, so a file named like a subcommand is reached
-through `run` or as `./name`. Arguments after the file are the script's.
+through `run` or as `./name`. Everything after the file is the script's, options included:
+`./hello --help` asks the script for help, and `fever run --force hello` is how Fever is given
+an option of its own.
+
+A script whose header says `resident` stays loaded in the daemon between runs, with its
+top-level state, until its file or its classpath changes. `fever ps` lists the resident scripts,
+and `fever stop <file>` unloads one, or `fever stop --all` every one. That `stop` is of scripts
+alone: it is not the `serve stop` a Pyrocosm tool with a web front-end stops serving it with,
+and it leaves the daemon running, which `fever quit` stops.
 
 `compile` and `lsp` are not yet implemented.
 
@@ -51,6 +59,13 @@ launcher), whose meanings are recorded in Pyrocosm's `bolt.tel`. A failure on ac
 such as a header which is not TEL, carries that one's code after its own,
 `↯/f.15.2/s.118.1/t.1.7`.
 
+A run ends with the script's success, `0`, or with a status which says what stopped it. Those
+every Pyrocosm tool has are Pyrocosm's: `1` when the script did not compile, `2` when the command
+line was not understood, `3` when the script could not be read, and `18` when Fever itself failed
+unexpectedly. Fever's own begin at `32`: `32` for a header which is not valid, `33` for a script
+with no `main(using Runtime): Unit`, `34` for a script which threw an exception, and `35` for
+`fever stop` of a script which is not resident. `fever help` and the manpage list them all.
+
 ## Usage
 
 ```sh
@@ -58,8 +73,11 @@ such as a header which is not TEL, carries that one's code after its own,
 fever ./hello      # the same, by hand; the operand must contain a /
 fever run hello    # the same, unambiguously
 fever run -f hello # recompile even if the script is cached
+fever ps           # list the resident scripts the daemon has loaded
+fever stop ./hello # unload a resident script; --all unloads every one
 fever compile      # compile Scala sources once, as scalac would (not yet implemented)
 fever lsp          # run the language server over stdio (not yet implemented)
+fever help         # how fever, or one of its subcommands, is used; --help and -h too
 fever install      # install tab-completions and the manpage
 fever about        # fever's version, and the daemon serving it
 fever --version    # the version alone

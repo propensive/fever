@@ -41,16 +41,18 @@ import filesystemOptions.dereferenceSymlinks
 import filesystemTraversal.preOrderTraversal
 import pyrocosm.Runtime  // not `java.lang`'s, which the root import would otherwise supply
 import pyrocosm.standardRendering.given
-import pyrocosm.{Block, Classpaths, Inline, TelSyntax, TerminalRenderer, Timing, Tone}
+import pyrocosm.{Block, Classpaths, Inline, TerminalRenderer, Timing, Tool}
 import systems.javaBaseSystem
 import textSanitizers.skipSanitizer
 
 // A script, end to end: read, split, validated, compiled unless cached, checked for its entry
-// point, and run with a `Runtime` made from the invocation. Every failure is a status of its own
-// (the manpage's EXIT STATUS lists them), reported on the client's stderr.
+// point, and run with a `Runtime` made from the invocation. Every failure is a status (the
+// manpage's EXIT STATUS lists them), reported on the client's stderr: Pyrocosm's where it is a
+// condition every tool has, a script which cannot be read (`Tool.Missing`) or does not compile
+// (`Tool.Failed`), and otherwise one of Fever's own.
 object Scripts:
   type Outcome =
-    Exit | NoScript.type | InvalidHeader.type | CompileFailed.type | NoEntryPoint.type |
+    Exit | Tool.Missing.type | InvalidHeader.type | Tool.Failed.type | NoEntryPoint.type |
       ScriptFailed.type
 
   def run(path: Text, arguments: List[Text], force: Boolean, width: Int)
@@ -67,11 +69,11 @@ object Scripts:
     recover:
       case error: Path.Error =>
         Err.println(t"fever: $path: ${error.labelled.text}")
-        NoScript
+        Tool.Missing
 
       case error: Io.Error =>
         Err.println(t"fever: $path: ${error.labelled.text}")
-        NoScript
+        Tool.Missing
 
       case error: Script.Error =>
         report(path, source, error, width)
@@ -79,11 +81,11 @@ object Scripts:
 
       case error: Compiler.Error =>
         Err.println(t"fever: ${error.labelled.text}")
-        CompileFailed
+        Tool.Failed
 
       case error: Async.Error =>
         Err.println(t"fever: ${error.labelled.text}")
-        CompileFailed
+        Tool.Failed
 
       case error: Launch.Error =>
         Err.println(t"fever: $path: ${error.labelled.text}")
@@ -117,12 +119,12 @@ object Scripts:
 
               invoke(Residents.daemon.admit(resident), arguments, width)
             else
-              CompileFailed
+              Tool.Failed
 
         else if cached || compile(file, parsed, entries, out, width) then
           invoke(program(out, entries), arguments, width)
         else
-          CompileFailed
+          Tool.Failed
 
   // The residents, as `fever ps` shows them: one row each, with how long it has been loaded,
   // how long since it last ran, and how many times it has.
@@ -168,30 +170,19 @@ object Scripts:
   def trace(error: Throwable, width: Int)(using Stdio): Unit =
     TerminalRenderer().print(List(Block.Trace.of(StackTrace(error))), width)
 
-  // A header's problems, each a diagnostic: where in the script, what, and the lines of the
-  // header around it, highlighted as TEL, with the place marked; the keyword path the
-  // rejection names follows, since a validator's rejection says nothing else about its field.
+  // A header's problems, each a diagnostic as every tool says a fault in a TEL document
+  // (`pyrocosm.Tels.diagnostics`): where in the script, what, and the lines of the header
+  // around it, highlighted as TEL, with the place marked. The keyword path the fault names
+  // follows what it says, since a validator's rejection says nothing else about its field.
   private def report(path: Text, source: Optional[Text], error: Script.Error, width: Int)
     ( using Stdio, Environment )
   :   Unit =
 
     error.reason match
-      case Script.Error.Reason.Invalid(rejections) =>
-        val lines: List[Block.Line] = source.lay(Nil)(TelSyntax.lines(_))
-
+      case Script.Error.Reason.Invalid(header, faults) =>
         val diagnostics: List[Block] =
-          rejections.map: rejection =>
-            val span: Span = rejection.span
-            val location: Block.Location = Block.Location.of(path, span)
-            val message: List[Block] = List(Block.paragraph(rejection.message))
-            val detail: List[Block] = List(Block.paragraph(t"at ${rejection.pointer}"))
-
-            val excerpt: List[Block] =
-              if lines.nil then Nil else
-                Block.Note.of(span, Block.Note.Style.Erroneous).lay(Nil): (note: Block.Note) =>
-                  List(Block.Code.excerpt(pyrocosm.Language.Tel, lines, List(note)))
-
-            Block.Diagnostic(Tone.Failure, location, message, excerpt, detail, rejection.bolt)
+          pyrocosm.Tels.diagnostics(path, header, faults, source = source)
+            ( fault => t"${fault.error.message.text} (at ${fault.pointer})", Script.bolt(_) )
 
         TerminalRenderer().print(diagnostics, width)
 

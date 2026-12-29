@@ -36,9 +36,8 @@ import soundness.*
 
 // `pyrocosm.Tool` is imported explicitly, so that it outranks the `Tool` the `soundness.*`
 // wildcard exports (anthology's).
-import backstops.silentBackstop
 import interpreters.posixInterpreter
-import pyrocosm.{ambient, Tool}
+import pyrocosm.{ambient, operands, strays, Tool}
 import systems.javaBaseSystem
 import threads.platformThreads
 
@@ -57,32 +56,39 @@ val Fever: Tool =
         t"that compiles Scala through the lira.tool contract, one release per Scala " +
         t"version, and runs single-file Scala scripts." )
 
-// Fever's own exit statuses; the standard ones (`Tool.UsageError`, `Tool.Unimplemented`, …) are
-// Pyrocosm's, and a tool's own are numbered from 32 so that none collides with them.
-object CompileFailed extends Status(1, t"the script did not compile")
-object NoScript extends Status(3, t"the script could not be read")
-object InvalidHeader extends Status(4, t"the script's header is not valid")
-object NoEntryPoint extends Status(5, t"the script defines no `main(using Runtime): Unit`")
-object ScriptFailed extends Status(6, t"the script threw an exception")
-object NotResident extends Status(32, t"the script is not resident")
+// Fever's own exit statuses, numbered from 32 as every tool's own are. The conditions every tool
+// has are Pyrocosm's, and Fever declares none for them: a script which does not compile ends with
+// `Tool.Failed`, one which cannot be read with `Tool.Missing`, and a failure nothing here
+// anticipates with `Tool.Crashed`.
+object InvalidHeader extends Status(32, t"the script's header is not valid")
+object NoEntryPoint extends Status(33, t"the script defines no `main(using Runtime): Unit`")
+object ScriptFailed extends Status(34, t"the script threw an exception")
+object NotResident extends Status(35, t"the script is not resident")
 
 object ui:
   val Run = Subcommand("run", "compile a script, unless it is cached, and run it")
   val Compile = Subcommand("compile", "compile Scala sources once, as scalac would")
   val Lsp = Subcommand("lsp", "run the language server over stdio")
   val Ps = Subcommand("ps", "list the resident scripts the daemon has loaded")
-  val Stop = Subcommand("stop", "unload a resident script, or all of them")
+  val Stop = Subcommand("stop", "unload a resident script from the daemon, or all of them")
   val Force = Flag[Unit]("force", false, List('f'), "recompile the script even if it is cached")
   val All = Flag[Unit]("all", false, List('a'), "unload every resident script")
 
-// The arguments which are not flags: the script, and after it, the script's own arguments.
-private def operands(arguments: List[Argument]): List[Argument] =
-  arguments.filter(!_().starts(t"-"))
+// Where the script is on the command line of `run`: its first operand. What is before it is
+// Fever's, and the script and everything after it, options included, are the script's, so that
+// `fever run hello --force --help` gives both flags to `hello`.
+private def scripted(arguments: List[Argument]): Optional[Int] = arguments.operands() match
+  case script :: _ => script.position
+  case _           => Unset
 
 // In an object, for its `uses` clause: `cli` supervises under the global `threads`, and watches
 // its state files with the default `Watcher`, and both are capabilities a definition at the top
 // level may not reach undeclared. The launcher's `fever.fever` calls `Client.run()`.
 object Client uses parasite.threads, surveillance.Watcher:
+  // What escapes a command is reported, on standard error and with `Tool.Crashed`, and never
+  // silently.
+  given Backstop = Fever.backstop
+
   // The executive supervises under the global `threads`, which its type records, while `cli`
   // takes a pure one; `Client` declares that use itself, so the capture is vouched away here.
   given executive: exoskeleton.executives.CompletionsExecutive =
@@ -110,45 +116,60 @@ private def dispatch()(using Cli, Resident, Monitor, Configurator): Execution =
 
   arguments match
     case ui.Run() :: rest =>
-      // Read outside `execute`, where completion mode registers it.
-      val force = ui.Force().present
+      // Read outside `execute`, where completion mode registers it; but a flag is present
+      // wherever on the line it is, and `--force` is Fever's only before the script.
+      ui.Force()
+      val start: Optional[Int] = scripted(rest)
+      val own: List[Argument] = start.lay(rest): start => rest.filter(_.position < start)
+      val operands: List[Argument] = start.lay(Nil): start => rest.filter(_.position >= start)
+      val strays: List[Text] = own.strays(List(ui.Force))
+      val force: Boolean = own.strays(Nil) != strays
 
-      operands(rest) match
-        case Pathname(file) :: scriptArguments =>
+      operands match
+        case Pathname(file) :: scriptArguments if strays.nil =>
           script(file, scriptArguments.map(_()), force)
 
         case _ =>
-          usage(t"fever run [--force] <file> [arguments...]")
+          misuse(t"fever run [--force] <file> [arguments...]", strays)
 
-    case ui.Ps() :: _ => ps()
+    case ui.Ps() :: rest =>
+      val strays: List[Text] = rest.strays(Nil)
+      if strays.nil && rest.operands().nil then ps() else misuse(t"fever ps", strays)
 
     // The script's classes and state are unloaded from the daemon; the next invocation
-    // compiles nothing (the classes are cached) but loads afresh.
+    // compiles nothing (the classes are cached) but loads afresh. This `stop` is of resident
+    // scripts, and stays a subcommand of its own: `serve stop`, which every tool with a web
+    // front-end has, stops that, and `quit` the daemon.
     case ui.Stop() :: rest =>
       val all = ui.All().present
+      val strays: List[Text] = rest.strays(List(ui.All))
+      val synopsis: Text = t"fever stop <file> | fever stop --all"
 
-      operands(rest) match
-        case Pathname(file) :: _ => stop(file)
-        case _ if all            => stopAll()
-        case _                   => usage(t"fever stop <file> | fever stop --all")
+      rest.operands() match
+        case _ if !strays.nil              => misuse(synopsis, strays)
+        case Pathname(file) :: Nil if !all => stop(file)
+        case Nil if all                    => stopAll()
+        case _                             => misuse(synopsis)
 
     // The shebang form: `#!/usr/bin/env fever` runs `fever <path> [arguments...]`, and a path
     // as the shell resolves it — `./hello`, `scripts/hello`, `/usr/local/bin/hello` — always
     // contains a `/`. A bare word never does, so it is always a subcommand, and a script in
-    // the working directory named like one is reached as `./name` or through `run`.
+    // the working directory named like one is reached as `./name` or through `run`. Everything
+    // after the path is the script's, untouched: `./hello --help` asks the script for help.
     case (argument @ Argument(head)) :: scriptArguments if head.contains(t"/") =>
       argument match
         case Pathname(file) => script(file, scriptArguments.map(_()), false)
-        case _              => usage(t"fever <file> [arguments...]")
+        case _              => misuse(t"fever <file> [arguments...]")
 
     case ui.Compile() :: _ => unimplemented(t"compile")
     case ui.Lsp() :: _     => unimplemented(t"lsp")
-    case _                 => help()
+    case _                 => usage()
 
 // Runs a script with the invocation's streams, environment and directory — which the daemon's
 // own are not — projected once by `ambient`. Every failure `Scripts.run` anticipates is a
 // status; anything else is a bug in Fever, and is reported with its trace rather than vanishing
-// into the daemon, under a code of its own which carries the throwable's, if it has one.
+// into the daemon, under a code of its own which carries the throwable's, if it has one, and
+// ends as every tool's unexpected failure does, with `Tool.Crashed`.
 private def script(file: Path on Local, arguments: List[Text], force: Boolean)
   ( using Cli, Resident, Monitor )
 :   Execution =
@@ -163,16 +184,13 @@ private def script(file: Path on Local, arguments: List[Text], force: Boolean)
 
       Err.println(t"fever: $file: ${code.label} ${Text(error.toString)}")
       Scripts.trace(error, width)
-      ScriptFailed
+      Tool.Crashed
 
 // The `execute` blocks live in methods of their own, as `usage` does, rather than inline in the
 // dispatch: expanded inside `standard`, a block's `Invocation` is a fresh capability the pure
-// `Stdio` that `Out.println` wants cannot be projected from under capture checking.
-private def unimplemented(subcommand: Text)(using Cli): Execution =
-  ambient:
-    val label = FeverBolts(FeverBolts.unimplemented).label
-    Out.println(t"$label fever $subcommand is not yet implemented")
-    Tool.Unimplemented
+// `Stdio` that `Err.println` wants cannot be projected from under capture checking.
+private def unimplemented(subcommand: Text)(using Cli, Resident): Execution =
+  ambient(Fever.unimplemented(t"fever $subcommand"))
 
 private def ps()(using Cli, Resident): Execution =
   val width: Int = Fever.columns
@@ -181,7 +199,7 @@ private def ps()(using Cli, Resident): Execution =
     Scripts.list(width)
     Exit.Ok
 
-private def stop(file: Path on Local)(using Cli): Execution =
+private def stop(file: Path on Local)(using Cli, Resident): Execution =
   ambient:
     // `Exit.Ok` is named in full: in a type position the bare name resolves through soundness's
     // export, a different path from the term's, and the two singletons do not unify.
@@ -190,18 +208,21 @@ private def stop(file: Path on Local)(using Cli): Execution =
 
     outcome
 
-private def stopAll()(using Cli): Execution =
+private def stopAll()(using Cli, Resident): Execution =
   ambient:
     Scripts.stopAll()
     Exit.Ok
 
-// The shebang form is listed beside the subcommands, since it is how a script is usually run.
-private def help()(using Cli): Execution =
+// What a command line which names no subcommand is answered with, Fever's bare action: the
+// usage every tool prints, and after it the shebang form, which is how a script is usually run
+// and is no subcommand.
+private def usage()(using Cli, Resident): Execution =
   ambient:
-    Out.println(t"Usage: fever <file> [arguments...]")
-    Fever.usage(List(ui.Run, ui.Compile, ui.Lsp, ui.Ps, ui.Stop))
+    val status: Tool.UsageError.type = Fever.usage(List(ui.Run, ui.Compile, ui.Lsp, ui.Ps, ui.Stop))
+    Err.println(t"")
+    Err.println(t"A script is run by its path, which contains a `/`: fever <file> [arguments...]")
+    status
 
-private def usage(synopsis: Text)(using Cli): Execution =
-  ambient:
-    Err.println(t"fever: ${FeverBolts(FeverBolts.usage).label} usage: $synopsis")
-    Tool.UsageError
+// A command line which was not understood, said as every tool says it.
+private def misuse(synopsis: Text, strays: List[Text] = Nil)(using Cli, Resident): Execution =
+  ambient(Fever.misuse(synopsis, strays))

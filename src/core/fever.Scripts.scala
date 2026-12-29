@@ -41,7 +41,7 @@ import filesystemOptions.dereferenceSymlinks
 import filesystemTraversal.preOrderTraversal
 import pyrocosm.Runtime  // not `java.lang`'s, which the root import would otherwise supply
 import pyrocosm.standardRendering.given
-import pyrocosm.{Block, Classpaths, Inline, TelSyntax, TerminalRenderer, Timing, Tone, Tool}
+import pyrocosm.{Block, Classpaths, Inline, TerminalRenderer, Timing, Tool}
 import systems.javaBaseSystem
 import textSanitizers.skipSanitizer
 
@@ -170,30 +170,19 @@ object Scripts:
   def trace(error: Throwable, width: Int)(using Stdio): Unit =
     TerminalRenderer().print(List(Block.Trace.of(StackTrace(error))), width)
 
-  // A header's problems, each a diagnostic: where in the script, what, and the lines of the
-  // header around it, highlighted as TEL, with the place marked; the keyword path the
-  // rejection names follows, since a validator's rejection says nothing else about its field.
+  // A header's problems, each a diagnostic as every tool says a fault in a TEL document
+  // (`pyrocosm.Tels.diagnostics`): where in the script, what, and the lines of the header
+  // around it, highlighted as TEL, with the place marked. The keyword path the fault names
+  // follows what it says, since a validator's rejection says nothing else about its field.
   private def report(path: Text, source: Optional[Text], error: Script.Error, width: Int)
     ( using Stdio, Environment )
   :   Unit =
 
     error.reason match
-      case Script.Error.Reason.Invalid(rejections) =>
-        val lines: List[Block.Line] = source.lay(Nil)(TelSyntax.lines(_))
-
+      case Script.Error.Reason.Invalid(header, faults) =>
         val diagnostics: List[Block] =
-          rejections.map: rejection =>
-            val span: Span = rejection.span
-            val location: Block.Location = Block.Location.of(path, span)
-            val message: List[Block] = List(Block.paragraph(rejection.message))
-            val detail: List[Block] = List(Block.paragraph(t"at ${rejection.pointer}"))
-
-            val excerpt: List[Block] =
-              if lines.nil then Nil else
-                Block.Note.of(span, Block.Note.Style.Erroneous).lay(Nil): (note: Block.Note) =>
-                  List(Block.Code.excerpt(pyrocosm.Language.Tel, lines, List(note)))
-
-            Block.Diagnostic(Tone.Failure, location, message, excerpt, detail, rejection.bolt)
+          pyrocosm.Tels.diagnostics(path, header, faults, source = source)
+            ( fault => t"${fault.error.message.text} (at ${fault.pointer})", Script.bolt(_) )
 
         TerminalRenderer().print(diagnostics, width)
 

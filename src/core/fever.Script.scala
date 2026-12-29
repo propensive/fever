@@ -39,35 +39,30 @@ import errorDiagnostics.stackTracesDiagnostics
 import parsing.trackPositions
 
 object Script:
-  // The schema, read once from this jar; in time a published `tels/2` module. Our own resource
-  // cannot be absent or invalid except through a broken build, hence `panic` and `unsafely`.
-  lazy val schema: Tels = unsafely:
-    val data = Classloader[Script].resource(t"fever/script.schema.tel").or:
-      panic(m"the script schema resource is missing from the jar")
+  // The schema, read once from this jar; in time a published `tels/2` module. Pyrocosm reads
+  // it, as it reads every tool's, and panics at one which is absent or malformed, which only a
+  // broken build could make it. Its `Tels` is written in full: the bare name is stratiform's
+  // schema type.
+  lazy val schema: Tels = pyrocosm.Tels.schema(t"fever/script.schema.tel")
 
-    Tels.Validation.validate(data.read[Tel].as[Tels])
-
-  // One problem with the header: where (a TEL pointer, and a span in the file), what, and the
-  // code of the TEL error which found it. Its own code is that of an invalid header, carrying
-  // the TEL error's.
-  case class Rejection(pointer: Text, span: Span, message: Text, code: fulminate.Bolt):
-    def bolt: fulminate.Bolt = FeverBolts(2, Error.Reason.Invalid(Nil).number).carrying(code)
-
-  // The accrual every problem joins, so that a header is reported whole, never one error at a
-  // time: the pattern of stratiform's own accrual tests.
-  case class Rejections(items: List[Rejection] = Nil)(using Diagnostics)
-  extends fulminate.Error(m"${items.size} rejections"):
-    def add(rejection: Rejection): Rejections = Rejections(items + List(rejection))
+  // The code of one problem with the header, a fault the schema finds in it: that of an invalid
+  // header, `↯/f.15.2.3`, carrying the code of the TEL error which found it.
+  def bolt(fault: pyrocosm.Tels.Fault): fulminate.Bolt =
+    FeverBolts(2, Error.invalid).carrying(fault.error.bolt)
 
   object Error:
     // Numbered for their bolt codes, `↯/f.15.2.<number>`, which must survive any reordering. A
     // header which is not TEL carries the code of TEL's error in place of a variant,
     // `↯/f.15.2/s.118.1/t.1.7`; an invalid one is reported as a diagnostic for each rejection,
     // whose code is the variant carrying the code of the TEL error which rejected it.
+    // An invalid header has every fault the schema finds in it, so that it is reported whole
+    // and never one error at a time, and the document they were found in, where their lines are.
     enum Reason(val number: Int):
-      case Unreadable(detail: Text, code: fulminate.Bolt) extends Reason(1)
-      case NoSeparator                                   extends Reason(2)
-      case Invalid(rejections: List[Rejection])          extends Reason(3)
+      case Unreadable(detail: Text, code: fulminate.Bolt)         extends Reason(1)
+      case NoSeparator                                           extends Reason(2)
+      case Invalid(header: Tel, faults: List[pyrocosm.Tels.Fault]) extends Reason(invalid)
+
+    final val invalid = 3
 
     given communicable: Reason is Communicable =
       case Reason.Unreadable(detail, _) =>
@@ -76,8 +71,8 @@ object Script:
       case Reason.NoSeparator =>
         m"the file has no `##` line separating the header from the source"
 
-      case Reason.Invalid(items) =>
-        m"the header has ${items.size} problems"
+      case Reason.Invalid(_, faults) =>
+        m"the header has ${faults.size} problems"
 
   case class Error(reason: Error.Reason)(using Diagnostics)
   extends fulminate.Error(m"the script header is invalid: $reason"):
@@ -114,17 +109,15 @@ object Script:
       text.cut(t"\n").indexed.map: (text, index) => if index.n0 < line - 1 then t"" else text
       . join(t"\n")
 
-    // Validation first, accruing every violation; decoding second, which cannot then fail
-    // structurally.
-    val rejections = validate[Tel.Focus](Rejections()):
-      case error: Tel.Error =>
-        val pointer = prior.let(_.pointer.encode).or(t"/")
-        val span = prior.lay(Span.empty)(_.span)
-        accrual.add(Rejection(pointer, span, error.message.text, error.bolt))
+    // Validation first, finding every fault (`pyrocosm.Tels.faults`), with the built-in
+    // validators so that a scalar is held to its pattern; decoding second, which cannot then
+    // fail structurally.
+    val root: Tel = document.root
 
-    . protect(Tels.Decoder.validate(document.root)(using schema, Tel.Validator.Registry.builtins))
+    val faults: List[pyrocosm.Tels.Fault] =
+      pyrocosm.Tels.faults(root, schema, Tel.Validator.Registry.builtins)
 
-    if !rejections.items.nil then abort(Script.Error(Error.Reason.Invalid(rejections.items)))
+    if !faults.nil then abort(Script.Error(Error.Reason.Invalid(root, faults)))
 
     // Decoding after validation cannot fail structurally, so a failure here is a schema and
     // model that have drifted apart: a bug, reported as such.

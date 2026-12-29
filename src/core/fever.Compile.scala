@@ -36,8 +36,7 @@ import soundness.*
 
 import logging.silentLogging
 import probates.cancelProbate
-import pyrocosm.standardRendering.given
-import pyrocosm.{Block, Classpaths, Digests, Notices, ScalacOptions, TerminalRenderer}
+import pyrocosm.{Block, Classpaths, Digests, Notices, ScalacOptions}
 
 // Compiling a script's body: a cold compile (fever.md §1) through anthology, against the
 // classpath Fever itself runs with — the fork's standard library, Soundness, and a script's
@@ -101,29 +100,11 @@ object Compile:
   // The script's lines, highlighted once for the excerpts of every notice about it.
   def lines(body: Text): List[Block.Line] = Notices.lines(body)
 
-  // A notice reported on the client's stderr as Pyrocosm's diagnostic: the place and the
-  // severity, the message with its types and code highlighted, and the lines of the script
-  // around it, numbered as the script numbers them (the body keeps the file's line numbering),
-  // with the place marked. The compiler names the source as it was given, by the script's path,
-  // but a notice with no position (one about an option, say) names none, so the path is supplied.
-  def report(notice: Compiler.Notice, file: Text, lines: List[Block.Line], width: Int)
-    ( using Stdio )
-  :   Unit =
-
-    val diagnostic: Block = Notices.diagnostic(notice.copy(file = file), lines)
-    TerminalRenderer().print(List(diagnostic), width)
-
-  // A diagnostic as scalac prints one, `file:line:column: severity: message`, the one-line form
-  // an editor parses.
-  def render(notice: Compiler.Notice, file: Text): Text =
-    val position: Text = notice.span.lay(t""): span =>
-      val line = span.startLine.let(_.n1).or(0)
-      val column = span.startColumn.let(_.n1).or(0)
-      t":$line:$column"
-
-    val severity: Text = notice.importance match
-      case Compiler.Importance.Error   => t"error"
-      case Compiler.Importance.Warning => t"warning"
-      case Compiler.Importance.Info    => t"info"
-
-    t"$file$position: $severity: ${notice.message}"
+  // A notice as Pyrocosm's diagnostic, which `Fever.report` prints on the client's stderr: the
+  // place and the severity, the message with its types and code highlighted, and the lines of
+  // the script around it, numbered as the script numbers them (the body keeps the file's line
+  // numbering), with the place marked. The compiler names the source as it was given, by the
+  // script's path, but a notice with no position (one about an option, say) names none, so the
+  // path is supplied.
+  def diagnostic(notice: Compiler.Notice, file: Text, lines: List[Block.Line]): Block =
+    Notices.diagnostic(notice.copy(file = file), lines)

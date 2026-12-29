@@ -31,7 +31,10 @@ def main(using Runtime): Unit =
 The header is in Fury's vocabulary, so the same file will run under `fury` unchanged. `language`
 names the body's form (`scala`), with the compiler's flags beneath it; `classpath` entries,
 relative to the script's directory, join the compile and run classpath. Every problem with a
-header is reported at once, as `file:line: error: ...`. The body is compiled against Soundness
+header is reported at once, as is every diagnostic of the compiler's: with the lines around it
+at a terminal; as `file:line:column: error: ...`, one to a line, where the output is piped, an
+agent ran the script or `fever run --terse` asks; and as annotations too in a GitHub Actions
+workflow. What the script itself writes is never touched. The body is compiled against Soundness
 and Pyrocosm's `Runtime`, both already imported; it must define a top-level
 `def main(using Runtime): Unit`, which is checked on the compiled TASTy. `Runtime` is the
 script's arguments, environment, working directory and standard streams, and is itself the
@@ -73,6 +76,7 @@ with no `main(using Runtime): Unit`, `34` for a script which threw an exception,
 fever ./hello      # the same, by hand; the operand must contain a /
 fever run hello    # the same, unambiguously
 fever run -f hello # recompile even if the script is cached
+fever run -t hello # report a problem with the script on one line, as when piped
 fever ps           # list the resident scripts the daemon has loaded
 fever stop ./hello # unload a resident script; --all unloads every one
 fever compile      # compile Scala sources once, as scalac would (not yet implemented)

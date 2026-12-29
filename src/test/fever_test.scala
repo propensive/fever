@@ -189,11 +189,14 @@ def main(using Runtime): Unit =
       . assert(_ == (0, 1, 0))
 
     suite(m"Diagnostics"):
-      test(m"a notice renders as scalac prints one"):
+      test(m"a notice is a diagnostic at its place in the script, which a terse report says"):
         val line = Ordinal.zerary(11)
         val span = Span.area(line, Ordinal.zerary(2), line, Ordinal.zerary(3))
         val notice = Compiler.Notice(Compiler.Importance.Error, t"hello", t"Not found: x", span)
-        Compile.render(notice, t"/tmp/hello")
+
+        Compile.diagnostic(notice, t"/tmp/hello", Nil) match
+          case diagnostic: pyrocosm.Block.Diagnostic => pyrocosm.Reports.line(diagnostic)
+          case _                                     => t""
 
       . assert(_ == t"/tmp/hello:12:3: error: Not found: x")
 

@@ -39,7 +39,7 @@ import soundness.*
 
 // A script's `Runtime` is Pyrocosm's, not `java.lang`'s, which the root import would otherwise
 // supply.
-import pyrocosm.{Classpaths, Diversions, Runtime}
+import pyrocosm.{Classpaths, Runtime}
 
 // Running a compiled script: finding its entry point, and calling it with its `Runtime`.
 object Launch:
@@ -129,18 +129,23 @@ object Launch:
   // essentially — its `pyrocosm.Runtime` class; the module instance holding `main`; and `main`
   // itself. Loading once and invoking many times is what a resident script is (Residents): the
   // module's top-level state lives as long as the loader does.
+  //
+  // The method is the JVM's own reflection: Soundness has no call of a method found by name in
+  // a class loaded at run time, which is all a script's `main` can be to Fever.
   class Loaded(val loader: Classloader, instance: Any, method: java.lang.reflect.Method)
   extends Program:
-    // Calls `main` in-process, as fume runs a suite, with the JVM's streams diverted to the
-    // client's for the duration — this thread's alone, so that two scripts running at once in
-    // the daemon keep their output apart — so that output which bypasses `Runtime` still
-    // reaches the user.
+    // Calls `main` in-process, as fume runs a suite, with the JVM's streams and Scala's
+    // `Console` diverted to the client's for the duration (`Stdio.divert`) — this thread's, and
+    // those of the threads it starts, so that two scripts running at once in the daemon keep
+    // their output apart — so that output which bypasses `Runtime`, a `println` or a
+    // `System.out`, still reaches the user.
     def invoke(runtime: Runtime)(using Stdio): Unit =
-      Diversions.threaded(summon[Stdio]):
+      Stdio.divert(summon[Stdio]):
         loader.use(method.invoke(instance, runtime))
 
     // Closing the loader releases its jars' file handles; the classes themselves are collected
-    // once nothing refers to them.
+    // once nothing refers to them. Soundness's `Classloader` has no way to close one, so the
+    // JVM's own is reached for it.
     def unload(): Unit = loader.java match
       case loader: java.net.URLClassLoader => loader.close()
       case _                               => ()
@@ -153,6 +158,7 @@ object Launch:
     val parent = Classloader[Launch.type]
     val loader = classpath.classloader(Classloader.Delegation.Deferential, parent)
 
+    // The module's instance and its `main` are found by reflection, as `Loaded` calls it.
     loader.on(entryPoint).let: moduleClass =>
       val instance: Any = moduleClass.getField("MODULE$").nn.get(null).nn
       val method = moduleClass.getMethod("main", classOf[Runtime]).nn

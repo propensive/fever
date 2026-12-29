@@ -41,7 +41,7 @@ import filesystemOptions.dereferenceSymlinks
 import filesystemTraversal.preOrderTraversal
 import pyrocosm.Runtime  // not `java.lang`'s, which the root import would otherwise supply
 import pyrocosm.standardRendering.given
-import pyrocosm.{Block, Classpaths, Inline, TerminalRenderer, Timing, Tool}
+import pyrocosm.{Block, Classpaths, Digests, Inline, TerminalRenderer, Timing, Tool}
 import systems.javaBaseSystem
 import textSanitizers.skipSanitizer
 
@@ -105,7 +105,7 @@ object Scripts:
 
         if parsed.header.resident then
           val real = Residents.canonical(file.encode)
-          val stamps = Residents.stamp(entries)
+          val stamps = Digests.stamp(entries)
 
           // `--force` unloads as well as recompiles: the resident is the cached classes, loaded.
           if force then Residents.daemon.stop(real)
@@ -268,6 +268,8 @@ object Scripts:
       Exit.Ok
     catch case error: java.lang.reflect.InvocationTargetException =>
       // The script's own exception, unwrapped from reflection's: its trace is what the author
-      // needs, and it goes where the script's other stray output does.
+      // needs, and it goes where the script's other stray output does, as the JVM itself would
+      // have printed it had the script been run by `java`. The exception type is reflection's
+      // (see `Launch.Loaded`), which is all that says the failure was the script's own.
       error.getCause.nn.printStackTrace(summon[Stdio].err)
       ScriptFailed

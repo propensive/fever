@@ -131,7 +131,7 @@ def main(using Runtime): Unit =
         def invoke(runtime: pyrocosm.Runtime)(using Stdio): Unit = ()
         def unload(): Unit = unloaded += 1
 
-      val stamps = List((t"/lib/extras.jar", 1L))
+      val stamps = t"/lib/extras.jar@1:10"
 
       def resident(program: Launch.Program, key: Text = t"k1", since: Long = 0L) =
         Residents.Resident(t"/tmp/hello", key, stamps, program, since)
@@ -160,7 +160,7 @@ def main(using Runtime): Unit =
         val registry = Residents(1000L)
         val program = Counting()
         registry.admit(resident(program))
-        (registry.lookup(t"/tmp/hello", t"k1", List((t"/lib/extras.jar", 2L))), program.unloaded)
+        (registry.lookup(t"/tmp/hello", t"k1", t"/lib/extras.jar@2:10"), program.unloaded)
 
       . assert(_ == (Unset, 1))
 

@@ -37,7 +37,7 @@ import soundness.*
 // `pyrocosm.Tool` is imported explicitly, so that it outranks the `Tool` the `soundness.*`
 // wildcard exports (anthology's).
 import interpreters.posixInterpreter
-import pyrocosm.{ambient, operands, strays, Tool}
+import pyrocosm.{ambient, operands, strays, Manner, Medium, Tool}
 import systems.javaBaseSystem
 import threads.platformThreads
 
@@ -116,21 +116,24 @@ private def dispatch()(using Cli, Resident, Monitor, Configurator): Execution =
 
   arguments match
     case ui.Run() :: rest =>
-      // Read outside `execute`, where completion mode registers it; but a flag is present
-      // wherever on the line it is, and `--force` is Fever's only before the script.
+      // Read outside `execute`, where completion mode registers them; but a flag is present
+      // wherever on the line it is, and `--force` and `--terse` are Fever's only before the
+      // script.
       ui.Force()
+      Tool.terse
       val start: Optional[Int] = scripted(rest)
       val own: List[Argument] = start.lay(rest): start => rest.filter(_.position < start)
       val operands: List[Argument] = start.lay(Nil): start => rest.filter(_.position >= start)
-      val strays: List[Text] = own.strays(List(ui.Force))
-      val force: Boolean = own.strays(Nil) != strays
+      val strays: List[Text] = own.strays(List(ui.Force, Tool.ui.Terse))
+      val force: Boolean = own.strays(List(Tool.ui.Terse)) != strays
+      val terse: Boolean = own.strays(List(ui.Force)) != strays
 
       operands match
         case Pathname(file) :: scriptArguments if strays.nil =>
-          script(file, scriptArguments.map(_()), force)
+          script(file, scriptArguments.map(_()), force, terse)
 
         case _ =>
-          misuse(t"fever run [--force] <file> [arguments...]", strays)
+          misuse(t"fever run [--force] [--terse] <file> [arguments...]", strays)
 
     case ui.Ps() :: rest =>
       val strays: List[Text] = rest.strays(Nil)
@@ -158,7 +161,7 @@ private def dispatch()(using Cli, Resident, Monitor, Configurator): Execution =
     // after the path is the script's, untouched: `./hello --help` asks the script for help.
     case (argument @ Argument(head)) :: scriptArguments if head.contains(t"/") =>
       argument match
-        case Pathname(file) => script(file, scriptArguments.map(_()), false)
+        case Pathname(file) => script(file, scriptArguments.map(_()), false, false)
         case _              => misuse(t"fever <file> [arguments...]")
 
     case ui.Compile() :: _ => unimplemented(t"compile")
@@ -170,14 +173,31 @@ private def dispatch()(using Cli, Resident, Monitor, Configurator): Execution =
 // status; anything else is a bug in Fever, and is reported with its trace rather than vanishing
 // into the daemon, under a code of its own which carries the throwable's, if it has one, and
 // ends as every tool's unexpected failure does, with `Tool.Crashed`.
-private def script(file: Path on Local, arguments: List[Text], force: Boolean)
+//
+// The streams `ambient` gives are those Fever prints its own words through, and Pyrocosm takes
+// the escape sequences out of what goes down an error stream which is redirected from a
+// terminal. That is right for a report and wrong for a script, whose bytes are its own, so the
+// script is given the invocation's streams as they are: with the termcap of `ambient`'s, so
+// that what a script styles is plain where its output is not a terminal, as Fever's is; and,
+// where both streams are the terminal, with the one route `ambient`'s have too
+// (`Medium.joined`), so that what it writes to each is seen in the order it was written.
+private def script(file: Path on Local, arguments: List[Text], force: Boolean, terse: Boolean)
   ( using Cli, Resident, Monitor )
 :   Execution =
 
   val width: Int = Fever.columns
 
   ambient:
-    try Scripts.run(file.encode, arguments, force, width) catch case error: Throwable =>
+    val raw: Stdio = scala.caps.unsafe.unsafeAssumePure(summon[Invocation].stdio)
+
+    val joined: Boolean =
+      Medium.joined(summon[Resident].cliOutput, summon[Resident].cliError)
+
+    val streams: Stdio =
+      Stdio(raw.out, if joined then raw.out else raw.err, raw.in, summon[Stdio].termcap)
+
+    try Scripts.run(file.encode, arguments, force, Manner.detect(terse), streams)
+    catch case error: Throwable =>
       val code: fulminate.Bolt = error match
         case error: fulminate.Error => FeverBolts(FeverBolts.unanticipated).carrying(error.bolt)
         case _                      => FeverBolts(FeverBolts.unanticipated)

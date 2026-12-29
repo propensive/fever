@@ -63,6 +63,15 @@ object settings:
 
       s"$nextVersion-${tree.take(12)}${if dirty then "-dirty" else ""}"
 
+  // The date a build of a tool was released, written beside its version as
+  // `META-INF/pyrocosm/<name>/date` (`<name> about`): `<NAME>_RELEASE_DATE` when it is set, and
+  // otherwise the date of HEAD's commit, as `YYYY-MM-DD`, so that the same commit always builds
+  // the same jar.
+  def buildDate(env: Map[String, String], name: String): String =
+    env.get(s"${name.toUpperCase}_RELEASE_DATE").filter(_.nonEmpty).getOrElse:
+      val root = mill.api.BuildCtx.workspaceRoot
+      os.proc("git", "log", "-1", "--format=%cs").call(cwd = root).out.text().trim
+
   val scalaOptions = Seq(
     // The fork's opt-in behaviours, enabled by name, exactly as the Soundness build enables them —
     // fever compiles Soundness idioms from Soundness's own TASTy, so it needs the same repairs.
@@ -74,6 +83,7 @@ object settings:
     "-Zopaque-mutability",
     "-Zpure-iarrays",
     "-Zfrozen-pure",
+    "-Zgatherable-varargs",  // as Soundness's own build has it, and so every tool's does
     "-Zretains-bounds",
     "-Zretains-skolems",
     "-Zspreadable-varargs",
@@ -239,13 +249,15 @@ trait Publishing extends Fork, SonatypeCentralPublishModule:
     PathRef(jar)
 
 // A Pyrocosm tool's published module: its sources, plus the version resource `pyrocosm.Tool`
-// reports through `--version` and `about`.
+// reports through `--version` and `about`, and the date of the build beside it.
 trait Pyrocosmic(name: String) extends Component:
   def buildVersion = Task.Input(settings.buildVersion(Task.env, name))
+  def buildDate = Task.Input(settings.buildDate(Task.env, name))
 
   override def resources = Task:
-    val file = Task.dest / "META-INF" / "pyrocosm" / name / "version"
-    os.write.over(file, buildVersion() + "\n", createFolders = true)
+    val directory = Task.dest / "META-INF" / "pyrocosm" / name
+    os.write.over(directory / "version", buildVersion() + "\n", createFolders = true)
+    os.write.over(directory / "date", buildDate() + "\n", createFolders = true)
     super.resources() ++ Seq(PathRef(Task.dest))
 
 // Fever, the Scala compiler service. One `core` until a second Scala version is needed; then one

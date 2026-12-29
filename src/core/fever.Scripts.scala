@@ -41,7 +41,7 @@ import filesystemOptions.dereferenceSymlinks
 import filesystemTraversal.preOrderTraversal
 import pyrocosm.Runtime  // not `java.lang`'s, which the root import would otherwise supply
 import pyrocosm.standardRendering.given
-import pyrocosm.{Block, Classpaths, Inline, TerminalRenderer, Timing, Tool}
+import pyrocosm.{Block, Classpaths, Digests, Inline, Manner, TerminalRenderer, Timing, Tool}
 import systems.javaBaseSystem
 import textSanitizers.skipSanitizer
 
@@ -50,12 +50,24 @@ import textSanitizers.skipSanitizer
 // manpage's EXIT STATUS lists them), reported on the client's stderr: Pyrocosm's where it is a
 // condition every tool has, a script which cannot be read (`Tool.Missing`) or does not compile
 // (`Tool.Failed`), and otherwise one of Fever's own.
+//
+// What Fever says of a script is one thing, and what the script says is another. The problems
+// of its header and the compiler's diagnostics are a report, printed as every tool prints one
+// (`Fever.report`) in the `manner` the invocation asks for: rich at a terminal, a line for each
+// where the output is piped, an agent asked or `--terse` was given, and with annotations in a
+// GitHub Actions workflow. The script's own output goes to `streams`, which are the
+// invocation's as they are, and is never restyled.
 object Scripts:
   type Outcome =
     Exit | Tool.Missing.type | InvalidHeader.type | Tool.Failed.type | NoEntryPoint.type |
       ScriptFailed.type
 
-  def run(path: Text, arguments: List[Text], force: Boolean, width: Int)
+  def run
+    ( path:      Text,
+      arguments: List[Text],
+      force:     Boolean,
+      manner:    Manner,
+      streams:   Stdio )
     ( using Stdio, Environment, WorkingDirectory, Monitor )
   :   Outcome =
 
@@ -76,7 +88,7 @@ object Scripts:
         Tool.Missing
 
       case error: Script.Error =>
-        report(path, source, error, width)
+        report(path, source, error, manner)
         InvalidHeader
 
       case error: Compiler.Error =>
@@ -105,24 +117,24 @@ object Scripts:
 
         if parsed.header.resident then
           val real = Residents.canonical(file.encode)
-          val stamps = Residents.stamp(entries)
+          val stamps = Digests.stamp(entries)
 
           // `--force` unloads as well as recompiles: the resident is the cached classes, loaded.
           if force then Residents.daemon.stop(real)
 
           // A resident which still matches the file runs at once; otherwise the file is compiled
           // unless cached, loaded, and kept.
-          Residents.daemon.lookup(real, key, stamps).let(invoke(_, arguments, width)).or:
-            if cached || compile(file, parsed, entries, out, width) then
+          Residents.daemon.lookup(real, key, stamps).let(invoke(_, arguments, streams)).or:
+            if cached || compile(file, parsed, entries, out, manner) then
               val resident =
                 Residents.Resident(real, key, stamps, program(out, entries), Residents.now())
 
-              invoke(Residents.daemon.admit(resident), arguments, width)
+              invoke(Residents.daemon.admit(resident), arguments, streams)
             else
               Tool.Failed
 
-        else if cached || compile(file, parsed, entries, out, width) then
-          invoke(program(out, entries), arguments, width)
+        else if cached || compile(file, parsed, entries, out, manner) then
+          invoke(program(out, entries), arguments, streams)
         else
           Tool.Failed
 
@@ -174,7 +186,7 @@ object Scripts:
   // (`pyrocosm.Tels.diagnostics`): where in the script, what, and the lines of the header
   // around it, highlighted as TEL, with the place marked. The keyword path the fault names
   // follows what it says, since a validator's rejection says nothing else about its field.
-  private def report(path: Text, source: Optional[Text], error: Script.Error, width: Int)
+  private def report(path: Text, source: Optional[Text], error: Script.Error, manner: Manner)
     ( using Stdio, Environment )
   :   Unit =
 
@@ -184,7 +196,7 @@ object Scripts:
           pyrocosm.Tels.diagnostics(path, header, faults, source = source)
             ( fault => t"${fault.error.message.text} (at ${fault.pointer})", Script.bolt(_) )
 
-        TerminalRenderer().print(diagnostics, width)
+        Fever.report(diagnostics, manner, TerminalRenderer())
 
       case _ =>
         Err.println(t"fever: $path: ${error.labelled.text}")
@@ -194,7 +206,7 @@ object Scripts:
       parsed:  Script.Parsed,
       entries: List[Text],
       out:     Path on Linux,
-      width:   Int )
+      manner:  Manner )
     ( using Stdio, Monitor, Environment )
   :   Boolean raises Compiler.Error raises Async.Error raises Io.Error =
 
@@ -214,7 +226,8 @@ object Scripts:
           Err.println(t"fever: the script could not be highlighted: ${Text(error.toString)}")
           Nil
 
-    process.notices.each: notice => Compile.report(notice, file.encode, lines, width)
+    val diagnostics: List[Block] = process.notices.map(Compile.diagnostic(_, file.encode, lines))
+    Fever.report(diagnostics, manner, TerminalRenderer())
 
     result match
       case Compiler.Result.Success =>
@@ -252,13 +265,15 @@ object Scripts:
       Launch.Error(Launch.Error.Reason.Uninspectable(detail))
 
   // Runs `main` with a `Runtime` made from the invocation, once (`program`) or again
-  // (`resident`).
+  // (`resident`). The script's streams are `streams`, and not those Fever's own report is
+  // printed through: what a script writes is the script's, byte for byte.
   private def invoke
-    ( program: Launch.Program | Residents.Resident, arguments: List[Text], width: Int )
-    ( using Stdio, Environment, WorkingDirectory )
+    ( program: Launch.Program | Residents.Resident, arguments: List[Text], streams: Stdio )
+    ( using Environment, WorkingDirectory )
   :   Exit | ScriptFailed.type =
 
-    val runtime = Runtime(arguments, summon[Environment], summon[WorkingDirectory], summon[Stdio])
+    given Stdio = streams
+    val runtime = Runtime(arguments, summon[Environment], summon[WorkingDirectory], streams)
 
     try
       program match
@@ -268,6 +283,8 @@ object Scripts:
       Exit.Ok
     catch case error: java.lang.reflect.InvocationTargetException =>
       // The script's own exception, unwrapped from reflection's: its trace is what the author
-      // needs, and it goes where the script's other stray output does.
-      error.getCause.nn.printStackTrace(summon[Stdio].err)
+      // needs, and it goes where the script's other stray output does, as the JVM itself would
+      // have printed it had the script been run by `java`. The exception type is reflection's
+      // (see `Launch.Loaded`), which is all that says the failure was the script's own.
+      error.getCause.nn.printStackTrace(streams.err)
       ScriptFailed

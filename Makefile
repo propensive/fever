@@ -54,6 +54,11 @@ install: fever
 check:
 	flare check $(PATHS)
 
+# Install the libraries pinned in etc/refs, and all they were built against, from their GitHub
+# Releases into ~/.ivy2/local, as CI does. Run it after editing etc/refs.
+sync-deps:
+	./etc/shared sync-deps.sh
+
 # Install the commands pinned in etc/tools (fume, flare) through their releases' installers.
 tools:
 	./etc/shared tools.sh
@@ -84,4 +89,4 @@ test-plain:
 dev:
 	./mill -w fever.core.compile
 
-.PHONY: publishLocal assembly release xek-fetch install check tools snapshot snapshot-prune test test-plain dev
+.PHONY: publishLocal assembly release xek-fetch install check sync-deps tools snapshot snapshot-prune test test-plain dev

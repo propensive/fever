@@ -131,7 +131,7 @@ def main(using Runtime): Unit =
         def invoke(runtime: pyrocosm.Runtime)(using Stdio): Unit = ()
         def unload(): Unit = unloaded += 1
 
-      val stamps = List((t"/lib/extras.jar", 1L))
+      val stamps = t"/lib/extras.jar@1:10"
 
       def resident(program: Launch.Program, key: Text = t"k1", since: Long = 0L) =
         Residents.Resident(t"/tmp/hello", key, stamps, program, since)
@@ -160,7 +160,7 @@ def main(using Runtime): Unit =
         val registry = Residents(1000L)
         val program = Counting()
         registry.admit(resident(program))
-        (registry.lookup(t"/tmp/hello", t"k1", List((t"/lib/extras.jar", 2L))), program.unloaded)
+        (registry.lookup(t"/tmp/hello", t"k1", t"/lib/extras.jar@2:10"), program.unloaded)
 
       . assert(_ == (Unset, 1))
 
@@ -189,11 +189,14 @@ def main(using Runtime): Unit =
       . assert(_ == (0, 1, 0))
 
     suite(m"Diagnostics"):
-      test(m"a notice renders as scalac prints one"):
+      test(m"a notice is a diagnostic at its place in the script, which a terse report says"):
         val line = Ordinal.zerary(11)
         val span = Span.area(line, Ordinal.zerary(2), line, Ordinal.zerary(3))
         val notice = Compiler.Notice(Compiler.Importance.Error, t"hello", t"Not found: x", span)
-        Compile.render(notice, t"/tmp/hello")
+
+        Compile.diagnostic(notice, t"/tmp/hello", Nil) match
+          case diagnostic: pyrocosm.Block.Diagnostic => pyrocosm.Reports.line(diagnostic)
+          case _                                     => t""
 
       . assert(_ == t"/tmp/hello:12:3: error: Not found: x")
 

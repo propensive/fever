@@ -221,7 +221,7 @@ def main(using Runtime): Unit =
 
       . assert(_.all(_.starts(t"↯/f.15.2.3/s.")))
 
-      test(m"a usage error is printed after its label"):
-        FeverBolts(FeverBolts.usage).label
+      test(m"a failure nothing anticipates is ↯/f.15.5, the last of Fever's codes in use"):
+        FeverBolts(FeverBolts.unanticipated).label
 
-      . assert(_ == t"↯/f.15.7")
+      . assert(_ == t"↯/f.15.5")

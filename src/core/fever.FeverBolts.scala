@@ -45,11 +45,11 @@ object FeverBolts:
 
   // Errors 1 and 2 are `Launch.Error` and `Script.Error`. The rest are failures Fever reports
   // other than through an error type, each printed after its code's label: a script which is
-  // not resident when `stop` names it; a compiler which crashed rather than finishing; a
-  // throwable no status anticipates, which is a bug in Fever; a subcommand not yet implemented;
-  // and a command line which was not understood.
+  // not resident when `stop` names it; a compiler which crashed rather than finishing; and a
+  // throwable no status anticipates, which is a bug in Fever. Errors 6 and 7, a subcommand not
+  // yet implemented and a command line which was not understood, are retired, and their
+  // numbers are not to be used again: both are said by Pyrocosm now, as `↯/f.14.2` and
+  // `↯/f.14.1`.
   final val notResident   = 3
   final val compilerCrash = 4
   final val unanticipated = 5
-  final val unimplemented = 6
-  final val usage         = 7

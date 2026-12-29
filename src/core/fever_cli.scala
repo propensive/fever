@@ -168,7 +168,7 @@ private def script(file: Path on Local, arguments: List[Text], force: Boolean)
 // The `execute` blocks live in methods of their own, as `usage` does, rather than inline in the
 // dispatch: expanded inside `standard`, a block's `Invocation` is a fresh capability the pure
 // `Stdio` that `Out.println` wants cannot be projected from under capture checking.
-private def unimplemented(subcommand: Text)(using Cli): Execution =
+private def unimplemented(subcommand: Text)(using Cli, Resident): Execution =
   ambient:
     val label = FeverBolts(FeverBolts.unimplemented).label
     Out.println(t"$label fever $subcommand is not yet implemented")
@@ -181,7 +181,7 @@ private def ps()(using Cli, Resident): Execution =
     Scripts.list(width)
     Exit.Ok
 
-private def stop(file: Path on Local)(using Cli): Execution =
+private def stop(file: Path on Local)(using Cli, Resident): Execution =
   ambient:
     // `Exit.Ok` is named in full: in a type position the bare name resolves through soundness's
     // export, a different path from the term's, and the two singletons do not unify.
@@ -190,18 +190,18 @@ private def stop(file: Path on Local)(using Cli): Execution =
 
     outcome
 
-private def stopAll()(using Cli): Execution =
+private def stopAll()(using Cli, Resident): Execution =
   ambient:
     Scripts.stopAll()
     Exit.Ok
 
 // The shebang form is listed beside the subcommands, since it is how a script is usually run.
-private def help()(using Cli): Execution =
+private def help()(using Cli, Resident): Execution =
   ambient:
     Out.println(t"Usage: fever <file> [arguments...]")
     Fever.usage(List(ui.Run, ui.Compile, ui.Lsp, ui.Ps, ui.Stop))
 
-private def usage(synopsis: Text)(using Cli): Execution =
+private def usage(synopsis: Text)(using Cli, Resident): Execution =
   ambient:
     Err.println(t"fever: ${FeverBolts(FeverBolts.usage).label} usage: $synopsis")
     Tool.UsageError

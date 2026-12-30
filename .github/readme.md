@@ -52,6 +52,7 @@ A script whose header says `resident` stays loaded in the daemon between runs, w
 top-level state, until its file or its classpath changes. `fever ps` lists the resident scripts,
 and `fever stop <file>` unloads one, or `fever stop --all` every one. That `stop` is of scripts
 alone: it is not the `serve stop` a Pyrocosm tool with a web front-end stops serving it with,
+nor `fever hub stop`, which stops the one hub every Pyrocosm tool on the machine is linked to;
 and it leaves the daemon running, which `fever quit` stops.
 
 `compile` and `lsp` are not yet implemented.

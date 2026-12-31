@@ -109,6 +109,49 @@ class Holder[element](val first: element):
     case false => 0
 """
 
+  // Definitions which have no parameters, and some which have.
+  val plain: Text = t"""package p
+
+object Plain:
+  val one: Int = 1
+
+object Braced { val two: Int = 2 }
+
+object Extending extends Runnable:
+  def run(): Unit = ()
+
+class Bare:
+  def three: Int = 3
+
+class Empty()
+
+class Typed[item](first: item) extends Runnable:
+  def run(): Unit = ()
+
+trait Shape:
+  def area: Double
+
+trait Sized[size] extends Shape
+
+enum Colour:
+  case Red
+"""
+
+  // Givens which have no names.
+  val nameless: Text = t"""package p
+
+given Ordering[String]:
+  def compare(left: String, right: String): Int = left.compareTo(right)
+
+given Ordering[Int] = Ordering.Int
+
+given Ordering[Long] with
+  def compare(left: Long, right: Long): Int = 0
+
+given Ordering[scala.collection.immutable.Map[String, scala.collection.immutable.Seq[Int]]]:
+  def compare(left: Map[String, Seq[Int]], right: Map[String, Seq[Int]]): Int = 0
+"""
+
   // A text to be broken: a body of several statements, a call with arguments, a comment.
   val ample: Text = t"""package example
 
@@ -329,6 +372,25 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
             List
               ( t": String", t"", t"(name: String): String", t"(hex: String)",
                 t"[element](val first: element)", t": Ordering[Int]" )
+
+      test(m"a class, a trait, an enumeration or an object with no parameters has no detail"):
+        val wanted =
+          List
+            ( t"Plain", t"Braced", t"Extending", t"Bare", t"Empty", t"Typed", t"Shape", t"Sized",
+              t"Colour" )
+
+        parse(plain).outline.items.filter { item => wanted.has(item.name) }.map(_.detail)
+
+      . assert(_ == List(t"", t"", t"", t"", t"()", t"[item](first: item)", t"", t"[size]", t""))
+
+      test(m"a given which has no name is called by what is written of it before its body"):
+        parse(nameless).outline.items.filter(_.sort == Outline.Sort.Given).map(_.name)
+
+      . assert:
+          _ ==
+            List
+              ( t"given Ordering[String]", t"given Ordering[Int]", t"given Ordering[Long]",
+                t"given Ordering[scala.collection.immutable.Map[S…" )
 
       test(m"an item's naming extent is of its name"):
         items.filter(_.sort != Outline.Sort.Extension).all: item => slice(item.naming) == item.name

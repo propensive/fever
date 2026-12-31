@@ -83,6 +83,9 @@ object Outline:
   // No more of a definition's source than this is its detail.
   private val brevity: Int = 96
 
+  // No more of the source of a definition which has no name than this is what it is called.
+  private val terseness: Int = 48
+
   // The outline of a tree, which is of `revision`'s text; or, if `masks` are given, of that
   // text with them filled, a definition which ends in one reaching then to the mask's end.
   def apply
@@ -134,8 +137,21 @@ object Outline:
         if !text.endsWith("=") && !text.endsWith(":") then text.tt
         else text.substring(0, text.length - 1).nn.trim.nn.tt
 
-    // A definition with no name, as a given may be, is named by how it begins.
-    def entitled(tree: untpd.MemberDef, owner: Owner, sort: Sort, detail: Text): Item =
+    // How a definition begins: its source from `start` to where its body does, without the
+    // mark which opens the body, and no longer than a name may be.
+    def heading(start: Int, end: Int): Text =
+      val text = excerpt(start, end).s
+      val marks = scala.List(":", "{}", "{", "=", " with")
+
+      val bare = marks.find(text.endsWith(_)) match
+        case Some(mark) => text.substring(0, text.length - mark.length).nn.trim.nn
+        case None       => text
+
+      if bare.length <= terseness then bare.tt else (bare.substring(0, terseness - 1).nn + "…").tt
+
+    // A definition with no name, as a given may be, is named by how it begins, which is what
+    // is written of it before `body`.
+    def entitled(tree: untpd.MemberDef, owner: Owner, sort: Sort, detail: Text, body: Int): Item =
       val span = tree.span
       val old = deprecated(tree.mods)
 
@@ -143,26 +159,32 @@ object Outline:
         val name = tree.name.toString.tt
         add(owner, name, detail, sort, span, tree.nameSpan, owner.key(name, sort), old)
       else
-        val name = excerpt(span.start, span.end.min(span.start + 48))
-        add(owner, name, t"", sort, span, tree.nameSpan, Unset, old)
+        val end = if body > span.start && body < span.end then body else span.end
+        add(owner, heading(span.start, end), t"", sort, span, tree.nameSpan, Unset, old)
 
     def named(tree: untpd.MemberDef, owner: Owner, sort: Sort, body: untpd.Tree): Item =
-      entitled(tree, owner, sort, signature(tree.nameSpan, body, tree.span))
+      val begun = if body.span.exists then body.span.start else tree.span.end
+      entitled(tree, owner, sort, signature(tree.nameSpan, body, tree.span), begun)
 
     // A class's detail is its type parameters and its constructor's parameters, which is what
-    // its constructor's extent is of.
+    // its constructor's extent is of, if it has any: the constructor of a class which has
+    // none, and of an object, has an extent all the same, which reaches the next token.
     def templated(tree: untpd.MemberDef, owner: Owner, sort: Sort, template: untpd.Template)
     :   Item =
 
       val naming = tree.nameSpan
       val constructor = template.constr.span
+      val written = template.constr.paramss.nonEmpty
 
       val detail =
-        if naming.exists && constructor.exists && constructor.end > naming.end
+        if written && naming.exists && constructor.exists && constructor.end > naming.end
         then excerpt(naming.end, constructor.end)
         else t""
 
-      entitled(tree, owner, sort, detail)
+      val begun =
+        template.body.find(_.span.exists).map(_.span.start).getOrElse(tree.span.end)
+
+      entitled(tree, owner, sort, detail, begun)
 
     def members(trees: scala.List[untpd.Tree], owner: Owner): Unit =
       trees.foreach(member(_, owner))

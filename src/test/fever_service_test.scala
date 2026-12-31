@@ -533,6 +533,7 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
                      (t"textDocument/signatureHelp", t"primary"),
                      (t"textDocument/inlayHint", t"primary"),
                      (t"completionItem/resolve", t"primary"),
+                     (t"inlayHint/resolve", t"primary"),
                      (t"textDocument/publishDiagnostics", t"publisher") ) )
 
       test(m"a request before any document is open is refused"):

@@ -76,8 +76,14 @@ object Workspace:
   // with: a candidate, by its reference. It is answered from the last run there is.
   val resolve: Text = t"completionItem/resolve"
 
+  // And about something which was shown there and is not written, by its reference: whose
+  // places are of the text it was shown of.
+  val detail: Text = t"inlayHint/resolve"
+
+  val settled: List[Text] = List(resolve, detail)
+
   val methods: List[Text] =
-    List(symbols, folds, selections, tokens, ranged) + inquiries + List(resolve)
+    List(symbols, folds, selections, tokens, ranged) + inquiries + settled
 
   // How long the typer waits for the parse of the text it is to type, in milliseconds: a
   // parse is some tens of them for the largest source, and a few times that with masks.
@@ -273,8 +279,8 @@ final class Workspace private
         Optional(pending.get(request)).let: asked =>
           // What a run which spared the place cannot say, a run of the whole document can:
           // the request waits for one, which the agenda makes at once.
-          if asked.method == Workspace.resolve then
-            val made: Made = pick(document, asked)
+          if Workspace.settled.has(asked.method) then
+            val made: Made = pick(document, version, asked)
             if pending.remove(request) != null then say(request, version, made)
           else if !(spared(document, version, asked) && deferred(document, request)) then
             val made: Made = inquire(document, version, asked)
@@ -348,12 +354,17 @@ final class Workspace private
   // What a request for more of a candidate is answered with: on the typer's thread. The
   // candidate is to be of the last answer the document was given, by the driver there is:
   // nothing is guessed of what another was of.
-  private def pick(document: Text, asked: Pending): Made =
+  // And so of something which was shown: which is to be of the text which is typed, since
+  // its places are of that text.
+  private def pick(document: Text, version: Int, asked: Pending): Made =
     val unread: Made = Made.Refusal(Workspace.unknown, t"the query is no reference")
     val gone: Made = Made.Refusal(Workspace.stale, t"the candidate is not of the last answer")
+    val past: Made = Made.Refusal(Workspace.stale, t"what was shown is not of the last answer")
 
     asked.query.let(Payloads.pick(_)).lay(unread): pick =>
-      typing.let(_.picked(document, pick.reference)).lay(gone)(Made.Answer(_))
+      if asked.method == Workspace.resolve
+      then typing.let(_.picked(document, pick.reference)).lay(gone)(Made.Answer(_))
+      else typing.let(_.detailed(document, version, pick.reference)).lay(past)(Made.Answer(_))
 
   private def say(request: Text, version: Int, made: Made): Unit = made match
     case Made.Refusal(reason, detail) => outlet.failed(request, reason, detail)
@@ -553,7 +564,7 @@ final class Workspace private
       // What is asked about a name is the typer's, and is answered from a run of the newest
       // text, which is made at once if there is none.
       val taken: Boolean =
-        if method == Workspace.resolve
+        if Workspace.settled.has(method)
         then agenda.lay(false)(_.request(document, request, false, now))
         else if !Workspace.inquiries.has(method) then documents.request(document, request, false)
         else agenda.lay(false)(_.request(document, request, true, now))

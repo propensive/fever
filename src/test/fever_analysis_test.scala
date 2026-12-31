@@ -3512,6 +3512,97 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == List(t"type both>: (Int, Int)| = ", t"parameter air(<left = |1, "))
 
+      // More of something which is shown, by its label: its parts, each with what it names,
+      // and the names in `written` or in the library where those are defined.
+      def detail(id: Text, name: Text, written: Text, label: Text, version: Int = 1)
+      :   (List[Text], List[Text]) =
+
+        val every: Data = pyrocosm.Counsels.payload(pyrocosm.Portion())
+        workspace.ask(id, file(name), Workspace.inlay, every, version)
+
+        val shown: Said =
+          Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+          . or((t"nothing answered", 0, Unset))
+
+        val reference: Text =
+          shown(2).let(pyrocosm.Counsels.inlays(_)).lay(t"none"): inlays =>
+            inlays.inlays.filter(_.label == label).stdlib.headOption.map(_.reference.or(t"none"))
+            . getOrElse(t"none")
+
+        detailed(t"${id}r", name, written, reference)
+
+      def detailed(id: Text, name: Text, written: Text, reference: Text)
+      :   (List[Text], List[Text]) =
+
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Pick(reference))
+        workspace.ask(id, file(name), Workspace.detail, query, Unset)
+
+        val said: Said =
+          Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+          . or((t"nothing answered", 0, Unset))
+
+        val reason: List[Text] = List(said(0))
+        val none: List[Text] = Nil
+        val refused: (List[Text], List[Text]) = (reason, none)
+
+        said(2).let(pyrocosm.Counsels.inlaid(_)).lay(refused): inlaid =>
+          val parts: List[Text] = inlaid.parts.map: part =>
+            part.ordinal.lay(part.text): ordinal =>
+              val named: pyrocosm.Subject = inlaid.subjects.stdlib(ordinal)
+              t"${part.text}@${named.key.or(named.name.or(t"?"))}"
+
+          val sites: List[Text] = inlaid.sites.map: site =>
+            val text: Text = if site.path.absent then written else library
+            t"${site.ordinal.toString.tt} ${word(text, site.nameStart, site.nameEnd)}"
+
+          (parts, sites)
+
+      test(m"more is said of a type which is shown: its names, each of what it names"):
+        detail(t"i5", t"C", implied, t": (Int, Int)")
+
+      . assert(_ == (List(t": (", t"Int@scala.Int", t", ", t"Int@scala.Int", t")"), Nil))
+
+      test(m"of a parameter's name, which leads to the parameter"):
+        detail(t"i6", t"C", implied, t"label = ")
+
+      . assert(_ == (List(t"label@label", t" = "), List(t"0 label")))
+
+      test(m"and of what was given, which leads to the given"):
+        detail(t"i7", t"C", implied, t"(using depth)")
+
+      . assert(_ == (List(t"(using ", t"depth@p.C.depth", t")"), List(t"0 depth")))
+
+      val boxing: Text = t"package p\n\nobject E:\n  val box = B.Box(1)\n"
+
+      test(m"a name which is of another source leads there"):
+        workspace.open(file(t"E"), boxing, 1, group = t"otter")
+        detail(t"i8", t"E", boxing, t": Box[Int]")
+
+      . assert: said =>
+          said == (List(t": ", t"Box@p.B.Box", t"[", t"Int@scala.Int", t"]"), List(t"0 Box"))
+
+      test(m"what was shown of a text which is no longer the one typed is not said more of"):
+        val every: Data = pyrocosm.Counsels.payload(pyrocosm.Portion())
+        workspace.ask(t"i9", file(t"E"), Workspace.inlay, every, 1)
+
+        val before: Said =
+          Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+          . or((t"nothing answered", 0, Unset))
+
+        val reference: Text =
+          before(2).let(pyrocosm.Counsels.inlays(_)).lay(t"none"): inlays =>
+            inlays.inlays.stdlib.headOption.map(_.reference.or(t"none")).getOrElse(t"none")
+
+        val grown: Text = t"$boxing  val more = 1\n"
+        val added: Edit = Edit(boxing.length, boxing.length, t"  val more = 1\n")
+        workspace.change(file(t"E"), 2, List(added))
+        val known: (List[Text], List[Text]) = detail(t"i10", t"E", grown, t": Int", 2)
+        val past: (List[Text], List[Text]) = detailed(t"i11", t"E", grown, reference)
+        workspace.close(file(t"E"))
+        (known(0), past(0))
+
+      . assert(_ == (List(t": ", t"Int@scala.Int"), List(t"i11 stale")))
+
       val mended: Text =
         t"package p\n\nobject D:\n  val whole = 1\n\n  def after = B.twice(whole)\n"
 

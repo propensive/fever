@@ -106,6 +106,51 @@ object Inquiry:
         (symbol.is(Flags.Module)(using context) && symbol.isStatic(using context)) ||
         super.isOmittablePrefix(symbol)
 
+  // The same, with each name in it between marks which say which of `named` it is of, so
+  // that what is shown can be told apart into its names and the rest.
+  private class Marked(context: Context) extends Brief(context):
+    val named: ArrayBuffer[Symbol] = ArrayBuffer()
+
+    override protected def selectionString(kind: Types.NamedType): String =
+      val text: String = super.selectionString(kind)
+      val symbol: Symbol = kind.symbol(using context)
+
+      if !symbol.exists then text else
+        named += symbol
+        s"${Inquiry.opening}${named.length - 1}${Inquiry.middle}$text${Inquiry.closing}"
+
+  // Three characters which are in no name, and are nobody's to write.
+  private val opening: Char = '\uE000'
+  private val middle: Char = '\uE001'
+  private val closing: Char = '\uE002'
+
+  // A piece of what is shown which is not written: its text, and what it names, if it
+  // names something.
+  case class Piece(text: String, symbol: Symbol = NoSymbol)
+
+  // What a hint is made of: its pieces; and after them, those of a type, which are made
+  // when they are asked for.
+  case class Made(pieces: scala.List[Piece], kind: Optional[Types.Type] = Unset)
+
+  // What is shown of a tree: the subjects, and each hint with what it is made of.
+  case class Hints
+    ( subjects: scala.List[pyrocosm.Subject], hints: scala.List[(pyrocosm.Inlay, Made)] )
+
+  // What is shown within an extent, as it is answered; and what each hint is made of, which
+  // its reference finds: it is the tag, a dot, and the hint's place among these.
+  case class Shown(tag: Text, said: pyrocosm.Inlays, made: scala.List[Made]):
+    def apply(reference: Text): Optional[Made] = Inquiry.place(tag, reference, made)
+
+  // What a reference finds among the things an answer was of: nothing, if it is of another.
+  private def place[thing](tag: Text, reference: Text, things: scala.List[thing])
+  :   Optional[thing] =
+
+    val dot: Int = reference.s.lastIndexOf('.')
+
+    if dot < 0 || reference.s.substring(0, dot).nn != tag.s then Unset else
+      val index: Int = reference.s.substring(dot + 1).nn.toIntOption.getOrElse(-1)
+      if index < 0 || index >= things.length then Unset else things(index)
+
   // A name of the text: what it names, the tree it is, its extent, whether it is where the
   // symbol is defined, and the trees it is within, itself first.
   case class Named
@@ -122,12 +167,7 @@ object Inquiry:
   // reference is of, which the reference finds: it is the offer's tag, a dot, and the
   // candidate's place among these.
   case class Offer(tag: Text, said: pyrocosm.Candidates, offered: scala.List[Offered]):
-    def apply(reference: Text): Optional[Offered] =
-      val dot: Int = reference.s.lastIndexOf('.')
-
-      if dot < 0 || reference.s.substring(0, dot).nn != tag.s then Unset else
-        val index: Int = reference.s.substring(dot + 1).nn.toIntOption.getOrElse(-1)
-        if index < 0 || index >= offered.length then Unset else offered(index)
+    def apply(reference: Text): Optional[Offered] = Inquiry.place(tag, reference, offered)
 
   // The basis of a place in another source: a version of a buffer, or a text's digest.
   case class Basis(version: Optional[Int] = Unset, digest: Optional[Text] = Unset)
@@ -1051,9 +1091,9 @@ object Inquiry:
       masks: List[(Int, Int)],
       apart: Optional[SourceFile] = Unset )
     ( using context: Context )
-  :   pyrocosm.Inlays =
+  :   Hints =
 
-    val found: ArrayBuffer[pyrocosm.Inlay] = ArrayBuffer()
+    val found: ArrayBuffer[(pyrocosm.Inlay, Made)] = ArrayBuffer()
     val source: SourceFile = apart.or(context.compilationUnit.source)
     val text: String = source.textContent
 
@@ -1091,7 +1131,11 @@ object Inquiry:
     // A hint, and what it is of, if it is of one thing: a type which is not written, of the
     // type; a parameter's name, of the method whose parameter it is; and what was given, of
     // the given, or the first of them.
-    def hint(offset: Int, kind: Text, before: Boolean, of: => Symbol)(label: => String): Unit =
+    // And what it is made of, which is asked for when more is to be said of it.
+    def hint(offset: Int, kind: Text, before: Boolean, of: => Symbol, made: => Made)
+      ( label: => String )
+    :   Unit =
+
       val shown: Boolean =
         start <= offset && offset <= end && !hidden(offset, offset) &&
           calls.forall: call => call.start <= offset && offset <= call.end
@@ -1099,7 +1143,7 @@ object Inquiry:
       if shown then
         try
           val text: Text = label.tt
-          found += pyrocosm.Inlay(offset, text, kind, before, subject(of))
+          found += ((pyrocosm.Inlay(offset, text, kind, before, subject(of)), made))
         catch case NonFatal(error) => ()
 
     def written(tree: tpd.Tree): Boolean =
@@ -1126,8 +1170,10 @@ object Inquiry:
     def typed(tree: tpd.ValOrDefDef, offset: Int): Unit =
       def kind: Symbol = if tree.tpt.tpe.isErroneous then NoSymbol else tree.tpt.tpe.typeSymbol
 
+      def made: Made = Made(scala.List(Piece(": ")), tree.tpt.tpe)
+
       if apart.absent || !tree.tpt.tpe.isErroneous
-      then hint(offset, Inquiry.typeHint, false, kind)(": "+shown(tree.tpt.tpe))
+      then hint(offset, Inquiry.typeHint, false, kind, made)(": "+shown(tree.tpt.tpe))
 
     // What an argument which was not written is: the given it refers to, or is made by.
     def giver(tree: tpd.Tree): Symbol = tree match
@@ -1141,9 +1187,9 @@ object Inquiry:
 
     // What a given is shown as: its name, or its type if the name it has is one the
     // compiler made, as that of a parameter of a context function is.
-    def supply(tree: tpd.Tree): String =
+    def supply(tree: tpd.Tree): Piece =
       val name: String = giver(tree).name.decode.toString
-      if name.indexOf('$') < 0 then name else shown(tree.tpe.widen)
+      if name.indexOf('$') < 0 then Piece(name, giver(tree)) else Piece(shown(tree.tpe.widen))
 
     def provided(tree: tpd.Tree): Boolean =
       tree.span.exists && tree.span.isSynthetic && giver(tree).exists &&
@@ -1201,7 +1247,12 @@ object Inquiry:
                 !named(argument.span.start)
 
             def at: Int = argument.span.start
-            if told then hint(at, Inquiry.parameterHint, true, method)(name+" = ")
+
+            def meant: Symbol =
+              method.paramSymss.flatten.find(_.name == parameter).getOrElse(NoSymbol)
+
+            def made: Made = Made(scala.List(Piece(name, meant), Piece(" = ")))
+            if told then hint(at, Inquiry.parameterHint, true, method, made)(name+" = ")
 
         case _ =>
           ()
@@ -1218,7 +1269,7 @@ object Inquiry:
     // Every clause which was given to one thing is shown as one, in the order of the clauses.
     def givens(tree: tpd.Apply): Unit =
       if supplied(tree) && !told.containsKey(tree) then
-        var clauses: scala.List[String] = scala.Nil
+        var clauses: scala.List[scala.List[Piece]] = scala.Nil
         var first: Symbol = NoSymbol
         var inner: tpd.Tree = tree
         var more: Boolean = true
@@ -1227,16 +1278,24 @@ object Inquiry:
           inner match
             case apply: tpd.Apply if supplied(apply) =>
               told.put(apply, ())
-              val names: scala.List[String] = apply.args.map(supply(_))
-              clauses = names.mkString("(using ", ", ", ")") :: clauses
+              val names: scala.List[Piece] = apply.args.map(supply(_))
+
+              val clause: scala.List[Piece] =
+                Piece("(using ") :: names.flatMap(scala.List(Piece(", "), _)).drop(1) :::
+                  scala.List(Piece(")"))
+
+              clauses = clause :: clauses
               first = giver(apply.args.head)
               inner = apply.fun
 
             case _ =>
               more = false
 
+        val pieces: scala.List[Piece] = clauses.flatten
+        def label: String = pieces.map(_.text).mkString
+
         if written(inner)
-        then hint(tree.span.end, Inquiry.givenHint, false, first)(clauses.mkString)
+        then hint(tree.span.end, Inquiry.givenHint, false, first, Made(pieces))(label)
 
     val traverser: tpd.TreeTraverser = new tpd.TreeTraverser:
       def traverse(tree: tpd.Tree)(using Context): Unit =
@@ -1268,22 +1327,18 @@ object Inquiry:
             traverseChildren(tree)
 
     traverser.traverse(root)
-
-    val ordered: scala.List[pyrocosm.Inlay] =
-      found.toList.distinct.sortBy: inlay => (inlay.offset, !inlay.before, inlay.kind.s)
-
-    pyrocosm.Inlays(List.from(subjects), List.from(ordered))
+    Hints(subjects.toList, found.toList)
 
   // What is shown of a document and of a part of it which was typed apart, as one: a
   // subject which both have is one subject.
-  def joined(whole: pyrocosm.Inlays, part: pyrocosm.Inlays): pyrocosm.Inlays =
-    val subjects: ArrayBuffer[pyrocosm.Subject] = ArrayBuffer.from(whole.subjects.stdlib)
+  def joined(whole: Hints, part: Hints): Hints =
+    val subjects: ArrayBuffer[pyrocosm.Subject] = ArrayBuffer.from(whole.subjects)
 
     def alike(left: pyrocosm.Subject, right: pyrocosm.Subject): Boolean =
       left.copy(ordinal = 0) == right.copy(ordinal = 0)
 
     val ordinals: scala.collection.immutable.Map[Int, Int] =
-      part.subjects.stdlib.map: subject =>
+      part.subjects.map: subject =>
         val index: Int = subjects.indexWhere(alike(_, subject))
 
         if index >= 0 then subject.ordinal -> subjects(index).ordinal else
@@ -1292,14 +1347,95 @@ object Inquiry:
 
       . toMap
 
-    val moved: scala.List[pyrocosm.Inlay] = part.inlays.stdlib.toList.map: inlay =>
-      inlay.copy(ordinal = inlay.ordinal.let(ordinals(_)))
+    val moved: scala.List[(pyrocosm.Inlay, Made)] = part.hints.map: (inlay, made) =>
+      (inlay.copy(ordinal = inlay.ordinal.let(ordinals(_))), made)
 
-    val ordered: scala.List[pyrocosm.Inlay] =
-      (whole.inlays.stdlib.toList ::: moved).distinct.sortBy: inlay =>
+    Hints(subjects.toList, whole.hints ::: moved)
+
+  // What is shown, as it is answered: each hint once, in the order of the text, and each
+  // with a reference by which more is asked of it, which is `tag`, a dot, and its place.
+  def shown(tag: Text, hints: Hints): Shown =
+    val ordered: scala.List[(pyrocosm.Inlay, Made)] =
+      hints.hints.distinctBy(_(0)).sortBy: (inlay, made) =>
         (inlay.offset, !inlay.before, inlay.kind.s)
 
-    pyrocosm.Inlays(List.from(subjects), List.from(ordered))
+    val said: scala.List[pyrocosm.Inlay] = ordered.zipWithIndex.map:
+      case ((inlay, made), index) => inlay.copy(reference = t"$tag.${index.toString.tt}")
+
+    Shown(tag, pyrocosm.Inlays(List.from(hints.subjects), List.from(said)), ordered.map(_(1)))
+
+  // More of a hint: what it shows, in parts, each of which names something being a subject,
+  // with where that is defined, if it is in a source which can be read. What a type shows
+  // is told apart by writing it again with its names marked: if that is not what was
+  // shown, the type is one part which names nothing, and nothing is guessed of it.
+  // `here` is the source being asked about. (Not yet the edits which write a type into
+  // the source: its names are to be known to mean there what they mean here.)
+  def detailed(made: Made, here: String, sources: Sources)(using context: Context)
+  :   pyrocosm.Inlaid =
+
+    val typed: scala.List[Piece] = made.kind.lay(scala.Nil): kind =>
+      val plain: String = kind.toText(Brief(context)).mkString(Int.MaxValue)
+      val marked: Marked = Marked(context)
+      val text: String = kind.toText(marked).mkString(Int.MaxValue)
+      val pieces: ArrayBuffer[Piece] = ArrayBuffer()
+      var index: Int = 0
+
+      while index < text.length do
+        val begun: Int = text.indexOf(opening, index)
+        val named: Int = if begun < 0 then -1 else text.indexOf(middle, begun)
+        val ended: Int = if named < 0 then -1 else text.indexOf(closing, named)
+
+        if ended < 0 then
+          pieces += Piece(text.substring(index).nn)
+          index = text.length
+        else
+          if begun > index then pieces += Piece(text.substring(index, begun).nn)
+          val number: Int = text.substring(begun + 1, named).nn.toIntOption.getOrElse(-1)
+          val symbol: Symbol = if number < 0 then NoSymbol else marked.named(number)
+          pieces += Piece(text.substring(named + 1, ended).nn, symbol)
+          index = ended + 1
+
+      val whole: Boolean = pieces.map(_.text).mkString == plain
+      if whole then pieces.toList else scala.List(Piece(plain))
+
+    val subjects: ArrayBuffer[pyrocosm.Subject] = ArrayBuffer()
+    val sites: ArrayBuffer[pyrocosm.Site] = ArrayBuffer()
+    val ordinals: scala.collection.mutable.HashMap[Symbol, Int] = scala.collection.mutable.HashMap()
+
+    def subject(symbol: Symbol): Optional[Int] =
+      val meant: Symbol = proper(symbol)
+
+      def added: Int =
+        val key: Optional[Text] = Inquiry.key(meant)
+        val ordinal: Int = subjects.length
+
+        subjects +=
+          pyrocosm.Subject
+            ( ordinal  = ordinal,
+              sort     = sort(meant),
+              role     = pyrocosm.Role.Use,
+              key      = key,
+              overload = overload(meant),
+              name     = if key.present then Unset else name(meant) )
+
+        try site(ordinal, meant, here, sources).let(sites += _)
+        catch case NonFatal(error) => ()
+
+        ordinal
+
+      if !meant.exists then Unset else ordinals.getOrElseUpdate(meant, added)
+
+    // What names nothing, one piece after another, is one part.
+    val parts: ArrayBuffer[pyrocosm.Part] = ArrayBuffer()
+
+    (made.pieces ::: typed).foreach: piece =>
+      val ordinal: Optional[Int] = subject(piece.symbol)
+      val joins: Boolean = ordinal.absent && !parts.isEmpty && parts.last.ordinal.absent
+
+      if !joins then parts += pyrocosm.Part(piece.text.tt, ordinal) else
+        parts(parts.length - 1) = pyrocosm.Part(t"${parts.last.text}${piece.text}")
+
+    pyrocosm.Inlaid(List.from(subjects), List.from(parts), List.from(sites))
 
   // The declarations the call at an offset may be of (`signatureHelp`), which are the
   // compiler's own answer: each as it is shown, with the extent of each parameter within

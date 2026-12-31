@@ -135,6 +135,7 @@ object Payloads:
 
   // What is shown in a text which is not written there.
   def inlays(inlays: pyrocosm.Inlays): Data = pyrocosm.Counsels.payload(inlays)
+  def inlaid(inlaid: pyrocosm.Inlaid): Data = pyrocosm.Counsels.payload(inlaid)
 
   // A level's slice of diagnostics: everything the compiler said of the text at that level.
   def findings(remarks: List[Remark]): Data =

@@ -689,6 +689,10 @@ extends TypeLoop.Typist:
   // with it; how many offers have been made; and what no other typer's offers begin with,
   // so that a reference which was made before this one began is not taken for one of its own.
   private val offers: juc.ConcurrentHashMap[Text, Inquiry.Offer] = juc.ConcurrentHashMap()
+
+  // And what was last shown in each document which is not written there, with the version
+  // of the text it was shown of: its places are of that text, and no other.
+  private val shows: juc.ConcurrentHashMap[Text, (Int, Inquiry.Shown)] = juc.ConcurrentHashMap()
   private val offered: juca.AtomicInteger = juca.AtomicInteger()
   private val stamp: Text = java.lang.Long.toHexString(java.lang.System.nanoTime).nn.tt
 
@@ -764,6 +768,7 @@ extends TypeLoop.Typist:
       unfit.clear()
       results.clear()
       offers.clear()
+      shows.clear()
       buffers.each: (file, text) => handed(file) = text
       val arguments: scala.List[String] = Typing.arguments(options).map(_.s).stdlib
       val texts: scala.List[(String, String)] = buffers.stdlib.map: (file, text) => (file.s, text.s)
@@ -803,6 +808,7 @@ extends TypeLoop.Typist:
     unfit.clear()
     results.clear()
     offers.clear()
+    shows.clear()
 
   // The driver's run is stuck, and so is the thread which asked for it: it is let go from
   // another, and whatever that run comes to is not kept. It is not shut from here: the
@@ -1337,28 +1343,7 @@ extends TypeLoop.Typist:
       val masked: Boolean = mask.present
 
       if !fit then Unset else Optional(session.get).let: driver =>
-        // What text the driver has of another source, and so what a place in it is of: a
-        // version of the editor's buffer, if it is that; the digest of the text, if it is
-        // known; and nothing, for a source which is not the module's, and does not change.
-        object others extends Inquiry.Sources:
-          private def text(path: Text): Optional[Text] =
-            val other: Text = driver.name(path.s).tt
-
-            settled.getOrElse(other, Unset).let(_.written).or(handed.getOrElse(other, Unset)).or:
-              if files.containsKey(other) then read(other) else Unset
-
-          def basis(path: Text): Optional[Inquiry.Basis] =
-            text(path).lay(Inquiry.Basis()): text =>
-              val version: Optional[Int] = host.version(document, driver.name(path.s).tt, text)
-
-              if version.present then Inquiry.Basis(version)
-              else Inquiry.Basis(Unset, Inquiry.digest(text))
-
-          def parsed(path: Text): Optional[untpd.Tree] =
-            text(path).let: text =>
-              val parsed = driver.parse(driver.name(path.s), text.s)
-              Typing.tidy(parsed.context)
-              parsed.tree
+        val others: Inquiry.Sources = sources(driver, document)
 
         try
           driver.ask: session =>
@@ -1425,12 +1410,12 @@ extends TypeLoop.Typist:
                 // What is shown within a mask is of its text, typed in its place, as far
                 // as the parser read it as it is written.
                 case Workspace.inlay =>
-                  val whole: pyrocosm.Inlays = Inquiry.inlays(tree, offset, until, masks)
+                  val whole: Inquiry.Hints = Inquiry.inlays(tree, offset, until, masks)
 
                   def within(mask: Masks.Mask): Boolean =
                     mask.extent.start <= until && offset <= mask.extent.end
 
-                  val every: pyrocosm.Inlays =
+                  val every: Inquiry.Hints =
                     standing.stdlib.toList.filter(within(_)).foldLeft(whole): (said, mask) =>
                       placed(mask).lay(said): apart =>
                         val from: Int = offset.max(mask.extent.start)
@@ -1438,13 +1423,16 @@ extends TypeLoop.Typist:
 
                         val unsound: List[(Int, Int)] = List((apart.sound, mask.extent.end))
 
-                        val part: pyrocosm.Inlays =
+                        val part: Inquiry.Hints =
                           Inquiry.inlays(apart.root, from, to, unsound, apart.source)
                             ( using apart.context )
 
                         Inquiry.joined(said, part)
 
-                  Payloads.inlays(every)
+                  val tag: Text = t"$stamp.${offered.incrementAndGet().toString.tt}"
+                  val shown: Inquiry.Shown = Inquiry.shown(tag, every)
+                  shows.put(document, (revision.version, shown))
+                  Payloads.inlays(shown.said)
 
                 case _ =>
                   val typal: Boolean = method == Workspace.typeDefinition
@@ -1454,6 +1442,30 @@ extends TypeLoop.Typist:
                     apart.lay(pyrocosm.Sites(Nil, Nil)): apart =>
                       Inquiry.sites(apart.root, offset, typal, here, others)(using apart.context)
         catch case NonFatal(error) => Unset
+
+  // What text the driver has of another source, and so what a place in it is of: a
+  // version of the editor's buffer, if it is that; the digest of the text, if it is
+  // known; and nothing, for a source which is not the module's, and does not change.
+  private def sources(driver: Interactive, document: Text): Inquiry.Sources =
+    new Inquiry.Sources:
+      private def text(path: Text): Optional[Text] =
+        val other: Text = driver.name(path.s).tt
+
+        settled.getOrElse(other, Unset).let(_.written).or(handed.getOrElse(other, Unset)).or:
+          if files.containsKey(other) then read(other) else Unset
+
+      def basis(path: Text): Optional[Inquiry.Basis] =
+        text(path).lay(Inquiry.Basis()): text =>
+          val version: Optional[Int] = host.version(document, driver.name(path.s).tt, text)
+
+          if version.present then Inquiry.Basis(version)
+          else Inquiry.Basis(Unset, Inquiry.digest(text))
+
+      def parsed(path: Text): Optional[untpd.Tree] =
+        text(path).let: text =>
+          val parsed = driver.parse(driver.name(path.s), text.s)
+          Typing.tidy(parsed.context)
+          parsed.tree
 
   // More of a candidate which was offered for a document, by its reference: which is to be
   // of the last offer made for the document, and of the driver there is, since what a
@@ -1470,7 +1482,29 @@ extends TypeLoop.Typist:
               Payloads.hover(Inquiry.picked(offered))
         catch case NonFatal(error) => Unset
 
+  // More of something which was shown in a document and is not written there, by its
+  // reference: which is to be of what was last shown there, of the text of `version`, which
+  // is the one the document is typed at, and of the driver there is. Nothing, if it is
+  // not. Asked on the typer's thread.
+  def detailed(document: Text, version: Int, reference: Text): Optional[Data] =
+    val file = host.file(document)
+
+    val made: Optional[Inquiry.Made] = Optional(shows.get(document)).let: (shown, hints) =>
+      if shown != version then Unset else hints(reference)
+
+    made.let: made =>
+      Optional(session.get).let: driver =>
+        val others: Inquiry.Sources = sources(driver, document)
+
+        try
+          driver.ask: session =>
+            Optional(session.unit(file.s)).let: unit =>
+              given context: Contexts.Context = session.context.fresh.setCompilationUnit(unit)
+              Payloads.inlaid(Inquiry.detailed(made, unit.source.file.nn.path, others))
+        catch case NonFatal(error) => Unset
+
   // A document is closed: what was made of it is let go.
   def close(document: Text): Unit =
     results.remove(document)
-    offers.remove(document).unit
+    offers.remove(document)
+    shows.remove(document).unit

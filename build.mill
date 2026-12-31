@@ -183,7 +183,7 @@ object settings:
 // version. The file is read as a source, so editing it invalidates every resolution.
 object deps extends CruxModule:
   def refsFiles = Task.Sources(mill.api.BuildCtx.workspaceRoot / "etc" / "refs")
-  def declared = Seq(Pin("propensive/proscala", "3.11.0-73957e0a02a6938a-pro-1.12.0"))
+  def declared = Seq(Pin("propensive/proscala", "3.11.0-1290e9d4f654750c-pro-1.13.2"))
 
   def soundness: T[String] = Task(version("soundness")())
   def pyrocosm: T[String] = Task(version("pyrocosm")())
@@ -206,15 +206,12 @@ trait Component(dependencies: PublishModule*) extends Fork:
   def moduleDeps: Seq[PublishModule] = dependencies
   def sources = Task.Sources(moduleDir)
 
-  // The beneficence plugin writes `META-INF/givens/<typeclass>` and `META-INF/services/probably.Suite`
-  // into every module that contributes an entry, so each is a *fragment* of a build-wide index rather
-  // than a whole file. Mill's default assembly rules are last-one-wins, which silently truncates
-  // them: with Soundness arriving as a few dozen component jars that collide on those entries, the
-  // givens index would lose almost everything, and `beneficence` reads it at runtime through
-  // `getResources`. Concatenate instead, exactly as the Soundness build does. Every fragment ends
-  // with a newline, so the empty separator is correct.
+  // Probably's plugin writes `META-INF/services/probably.Suite` into every module that
+  // contributes an entry, so each is a *fragment* of a build-wide index rather than a whole file.
+  // Mill's default assembly rules are last-one-wins, which silently truncates them. Concatenate
+  // instead, exactly as the Soundness build does (`mergeRules`). Every fragment ends with a
+  // newline, so the empty separator is correct.
   override def assemblyRules = super.assemblyRules ++ Seq(
-    mill.javalib.Assembly.Rule.AppendPattern("META-INF/givens/.*"),
     mill.javalib.Assembly.Rule.AppendPattern("META-INF/services/.*"))
 
 // Mixed into the library module that is released (`core`) — the module the `launcher` then pulls
@@ -282,7 +279,7 @@ object fever extends Project:
   object test extends Component(core):
     def mvnDeps = Task:
       settings.testDeps(deps.soundness()) ++ Seq(mvn"dev.propensive:pyrocosm-harness:${deps.pyrocosm()}")
-    def scalacPluginMvnDeps = Task(Seq(mvn"dev.propensive:beneficence-plugin:${deps.soundness()}"))
+    def scalacPluginMvnDeps = Task(Seq(mvn"dev.propensive:probably-plugin:${deps.soundness()}"))
     def finalMainClass = "fever.runTests"
 
   // The invocation point, ALONE in its own module (`src/launcher/fever_launcher.scala` — just the

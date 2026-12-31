@@ -2488,6 +2488,57 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == (true, 0))
 
+      // A document typed against Frontier, whose jars the build has named: a search which
+      // fails there is explained by Frontier's given, as a compilation of Soundness's is.
+      // What is said of it is kept whole.
+      val explained: Text =
+        t"package r\n\nimport frontier.context.given\n\ntrait Needed\ntrait Wanted\n\n" +
+          t"object Chain:\n  given wanted: (needed: Needed) => Wanted = new Wanted {}\n" +
+          t"  def use(using Wanted): Int = 1\n  val found: Int = use\n"
+
+      test(m"a search which fails is explained as Frontier explains it, in plain text"):
+        val listed: java.io.InputStream =
+          Optional(getClass.getResourceAsStream("/fever/explained.classpath"))
+          . or(panic(m"the build has not named Frontier's jars"))
+
+        val separator: String = java.io.File.pathSeparator.nn
+        val jars: Text = String(listed.readAllBytes, "UTF-8").linesIterator.mkString(separator).tt
+
+        val said: java.util.concurrent.LinkedBlockingQueue[List[Text]] =
+          java.util.concurrent.LinkedBlockingQueue()
+
+        object outlet extends Workspace.Outlet:
+          def reached(document: Text, version: Int, count: Int, findings: Data): Unit = ()
+          def answered(request: Text, version: Int, payload: Data): Unit = ()
+          def failed(request: Text, reason: Text, detail: Text): Unit = ()
+
+          override def typed(document: Text, version: Int, count: Int, findings: Data): Unit =
+            said.put(pyrocosm.Counsels.findings(findings).lay(Nil)(_.findings.map(_.message)))
+
+        val asked: List[Text] =
+          List
+            ( t"-classpath", jars, t"-new-syntax", t"-experimental", t"-Zdiagnostic-givens",
+              t"-Zexplanation-givens" )
+
+        val workspace: Workspace =
+          Workspace(t"explained", asked, 8, outlet, Nil, pace)
+          . or(panic(m"the compiler refused the options"))
+
+        workspace.open(file(t"r.Chain"), explained, 1)
+
+        val messages: List[Text] =
+          Optional(said.poll(120L, java.util.concurrent.TimeUnit.SECONDS))
+          . or(List(t"nothing typed"))
+
+        workspace.shut()
+        val message: Text = messages.stdlib.headOption.getOrElse(t"")
+
+        ( messages.stdlib.length, message.s.linesIterator.next(),
+          message.s.contains("resolving r.Wanted"), message.s.contains("candidate r.Chain.wanted"),
+          message.s.contains("└─ ✗ requires r.Needed"), message.s.contains("\u001b") )
+
+      . assert(_ == (1, "contextual value not found: r.Needed", true, true, true, false))
+
       val disk: Text = t"package q\nobject A:\n  def a: Int = 1\n"
       val other: Text = t"package q\nobject A:\n  def a: String = \"\"\n"
       val reader: Text = t"package q\nobject B:\n  def b: Int = A.a\n"

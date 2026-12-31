@@ -126,6 +126,9 @@ object Payloads:
   def prompt(payload: Data): Optional[pyrocosm.Prompt] = pyrocosm.Counsels.prompt(payload)
   def candidates(candidates: pyrocosm.Candidates): Data = pyrocosm.Counsels.payload(candidates)
 
+  def alternatives(alternatives: pyrocosm.Alternatives): Data =
+    pyrocosm.Counsels.payload(alternatives)
+
   // A level's slice of diagnostics: everything the compiler said of the text at that level.
   def findings(remarks: List[Remark]): Data =
     pyrocosm.Counsels.payload(pyrocosm.Findings(remarks.map(finding(_))))

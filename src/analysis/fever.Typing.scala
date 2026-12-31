@@ -886,18 +886,25 @@ extends TypeLoop.Typist:
         // What text the driver has of another source, and so what a place in it is of: a
         // version of the editor's buffer, if it is that; the digest of the text, if it is
         // known; and nothing, for a source which is not the module's, and does not change.
-        def basis(path: Text): Optional[Inquiry.Basis] =
-          val other: Text = driver.name(path.s).tt
+        object others extends Inquiry.Sources:
+          private def text(path: Text): Optional[Text] =
+            val other: Text = driver.name(path.s).tt
 
-          val known: Optional[Text] =
             settled.getOrElse(other, Unset).let(_.text).or(handed.getOrElse(other, Unset)).or:
               if files.containsKey(other) then read(other) else Unset
 
-          known.lay(Inquiry.Basis()): text =>
-            val version: Optional[Int] = host.version(document, other, text)
+          def basis(path: Text): Optional[Inquiry.Basis] =
+            text(path).lay(Inquiry.Basis()): text =>
+              val version: Optional[Int] = host.version(document, driver.name(path.s).tt, text)
 
-            if version.present then Inquiry.Basis(version)
-            else Inquiry.Basis(Unset, Inquiry.digest(text))
+              if version.present then Inquiry.Basis(version)
+              else Inquiry.Basis(Unset, Inquiry.digest(text))
+
+          def parsed(path: Text): Optional[untpd.Tree] =
+            text(path).let: text =>
+              val parsed = driver.parse(driver.name(path.s), text.s)
+              Typing.tidy(parsed.context)
+              parsed.tree
 
         try
           driver.ask: session =>
@@ -921,11 +928,15 @@ extends TypeLoop.Typist:
                   if !masked then Payloads.candidates(Inquiry.candidates(offset))
                   else Payloads.candidates(pyrocosm.Candidates(offset, offset, true, Nil))
 
+                case Workspace.signature =>
+                  if masked then Payloads.alternatives(pyrocosm.Alternatives(Nil, Nil))
+                  else Payloads.alternatives(Inquiry.alternatives(tree, offset))
+
                 case _ =>
                   val typal: Boolean = method == Workspace.typeDefinition
 
                   if masked then Payloads.sites(pyrocosm.Sites(Nil, Nil))
-                  else Payloads.sites(Inquiry.sites(tree, offset, typal, here, basis))
+                  else Payloads.sites(Inquiry.sites(tree, offset, typal, here, others))
         catch case NonFatal(error) => Unset
 
   // A document is closed: what was made of it is let go.

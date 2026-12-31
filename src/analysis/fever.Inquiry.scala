@@ -35,11 +35,11 @@ package fever
 import scala.collection.mutable.ArrayBuffer
 import scala.util.control.NonFatal
 
-import dotty.tools.dotc.ast.tpd
+import dotty.tools.dotc.ast.{tpd, untpd}
 import dotty.tools.dotc.core.*, Contexts.Context, NameOps.*
 import dotty.tools.dotc.core.Symbols.{NoSymbol, Symbol}
 import dotty.tools.dotc.interactive.{Completion, Interactive as Navigation}
-import dotty.tools.dotc.util.{SourcePosition, Spans}
+import dotty.tools.dotc.util.{Signatures, SourcePosition, Spans}
 
 import soundness.*
 
@@ -81,6 +81,13 @@ object Inquiry:
 
   // The basis of a place in another source: a version of a buffer, or a text's digest.
   case class Basis(version: Optional[Int] = Unset, digest: Optional[Text] = Unset)
+
+  // What is known of the module's other sources, by their paths: what text a place in one is
+  // of; and one's tree as it is parsed, which is asked for when the compiler has not placed
+  // something at the top of it.
+  trait Sources:
+    def basis(path: Text): Optional[Basis]
+    def parsed(path: Text): Optional[untpd.Tree]
 
   // An object and its class are one thing to whoever reads the source; and what stands for
   // a class where it is applied as if it had a companion is the class.
@@ -248,37 +255,82 @@ object Inquiry:
           end       = named.extent.end,
           origin    = origin(named.symbol) )
 
+  private def dotted(tree: untpd.Tree): String = tree match
+    case tree: untpd.Ident  => if tree.name.isEmpty then "" else tree.name.toString
+    case tree: untpd.Select => dotted(tree.qualifier)+"."+tree.name.toString
+    case _                  => ""
+
+  // Where a definition at the top of a package is, in a source as it is parsed: the whole
+  // of it, and its name.
+  private def atop(tree: untpd.Tree, pack: String, wanted: String)(using Context)
+  :   Optional[(Spans.Span, Spans.Span)] =
+
+    var found: Optional[(Spans.Span, Spans.Span)] = Unset
+
+    def within(tree: untpd.Tree, prefix: String): Unit = tree match
+      case tree: untpd.PackageDef =>
+        val name: String = dotted(tree.pid)
+        val joined: String = if prefix.isEmpty || name.isEmpty then prefix+name else prefix+"."+name
+        tree.stats.foreach(within(_, joined))
+
+      case tree: untpd.MemberDef =>
+        if found.absent && prefix == pack && tree.name.toString == wanted && tree.span.exists
+        then found = (tree.span, tree.nameSpan)
+
+      case _ =>
+        ()
+
+    within(tree, "")
+    found
+
   // Where a symbol is defined, if that is in a source which can be read: the extent of its
-  // name, which the compiler gives the start of, and of the whole definition if the compiler
-  // has kept its tree, which it has of a source it has typed and not of one it has only read.
-  // `here` is the source being asked about, which is not named; `basis` says what text
-  // another's places are of.
-  private def site(ordinal: Int, symbol: Symbol, here: String, basis: Text => Optional[Basis])
-    ( using Context )
+  // name, and of the whole definition. The compiler has kept the tree of what it has typed,
+  // which says both; of a source it has only read it says where a member's name begins;
+  // and of what is at the top of such a source it says nothing, and the source's own parse
+  // is asked. `here` is the source being asked about, which is not named.
+  private def site(ordinal: Int, symbol: Symbol, here: String, sources: Sources)(using Context)
   :   Optional[pyrocosm.Site] =
 
-    val span: Spans.Span = symbol.span
-    val source = symbol.source
+    // An object's value is placed where the whole of the object begins, and its class where
+    // its name is: so an object is found by its class.
+    val placed: Symbol =
+      if symbol.exists && symbol.is(Flags.Module) && symbol.moduleClass.exists
+      then symbol.moduleClass
+      else symbol
 
-    if !symbol.exists || !span.exists || !source.exists then Unset else
+    val source = placed.source
+
+    if !placed.exists || !source.exists then Unset else
       val path: String = source.file.nn.path
-      val length: Int = name(symbol).length
-      val start: Int = span.point
-      val end: Int = (start + length).min(source.content().length)
-      val tree: tpd.Tree = symbol.defTree
+      val wanted: Text = name(symbol)
+      val tree: tpd.Tree = placed.defTree
+      val kept: Boolean = !tree.isEmpty && tree.span.exists && (tree.source eq source)
+      val owner: Symbol = if placed.owner.isPackageObject then placed.owner.owner else placed.owner
 
-      val whole: Spans.Span =
-        if !tree.isEmpty && tree.span.exists && (tree.source eq source) then tree.span else span
+      val extents: Optional[(Spans.Span, Spans.Span)] = tree match
+        case tree: tpd.NamedDefTree if kept && tree.nameSpan.exists =>
+          (tree.span, tree.nameSpan)
 
-      val outer: Extent =
-        if whole.start <= start && whole.end >= end then Extent(whole.start, whole.end)
-        else Extent(start, end)
+        case _ =>
+          if placed.span.exists then (placed.span, Spans.Span(placed.span.point))
+          else if !owner.is(Flags.Package) then Unset
+          else
+            val pack: String = if owner.isEmptyPackage then "" else owner.fullName.toString
+            sources.parsed(path.tt).let(atop(_, pack, wanted.s))
 
-      if path == here then pyrocosm.Site(ordinal, outer.start, outer.end, start, end)
-      else if !java.nio.file.Paths.get(path).nn.isAbsolute then Unset
-      else basis(path.tt).let: basis =>
-        pyrocosm.Site
-          ( ordinal, outer.start, outer.end, start, end, path.tt, basis.version, basis.digest )
+      extents.let: (whole, naming) =>
+        val start: Int = naming.start
+        val end: Int = (start + wanted.length).min(source.content().length)
+
+        val outer: Extent =
+          if whole.start <= start && whole.end >= end then Extent(whole.start, whole.end)
+          else Extent(start, end)
+
+        if path == here then pyrocosm.Site(ordinal, outer.start, outer.end, start, end)
+        else if !java.nio.file.Paths.get(path).nn.isAbsolute then Unset
+        else sources.basis(path.tt).let: basis =>
+          pyrocosm.Site
+            ( ordinal, outer.start, outer.end, start, end, path.tt, basis.version, basis.digest )
 
   // What a name's type is: its class, or the type it is an alias of.
   private def typal(named: Named)(using Context): Symbol =
@@ -290,7 +342,7 @@ object Inquiry:
     if tpe.isErroneous then NoSymbol else proper(tpe.typeSymbol)
 
   def sites
-    ( root: tpd.Tree, offset: Int, typal: Boolean, here: String, basis: Text => Optional[Basis] )
+    ( root: tpd.Tree, offset: Int, typal: Boolean, here: String, sources: Sources )
     ( using Context )
   :   pyrocosm.Sites =
 
@@ -299,7 +351,7 @@ object Inquiry:
 
       pyrocosm.Sites
         ( subjects = List(subject(0, named)),
-          sites    = site(0, target, here, basis).lay(Nil)(List(_)),
+          sites    = site(0, target, here, sources).lay(Nil)(List(_)),
           start    = named.extent.start,
           end      = named.extent.end )
 
@@ -409,3 +461,64 @@ object Inquiry:
         partial    = false,
         candidates = List.from(candidates),
         subjects   = List.from(subjects) )
+
+  // The declarations the call at an offset may be of (`signatureHelp`), which are the
+  // compiler's own answer: each as it is shown, with the extent of each parameter within
+  // that, type parameters among them; which of them the call is of, as far as it is typed;
+  // and which parameter the offset is at. None, if the offset is in no call.
+  def alternatives(root: tpd.Tree, offset: Int)(using Context): pyrocosm.Alternatives =
+    val span: Spans.Span = Spans.Span(offset)
+    val path: scala.List[tpd.Tree] = Navigation.pathTo(root, span)
+    val (argument, active, signatures) = Signatures.signatureHelp(path, span)
+    val subjects: ArrayBuffer[pyrocosm.Subject] = ArrayBuffer()
+    val alternatives: ArrayBuffer[pyrocosm.Alternative] = ArrayBuffer()
+
+    signatures.foreach: signature =>
+      val ordinal: Int = alternatives.length
+      val label: java.lang.StringBuilder = java.lang.StringBuilder(signature.name)
+      val slots: ArrayBuffer[pyrocosm.Slot] = ArrayBuffer()
+
+      signature.paramss.foreach: clause =>
+        val typal: Boolean = !clause.isEmpty && clause.head.match
+          case parameter: Signatures.TypeParam => true
+          case _                               => false
+
+        label.append(if typal then "[" else "(")
+        var first: Boolean = true
+
+        clause.foreach: parameter =>
+          if !first then label.append(", ")
+          first = false
+          val start: Int = label.length
+          label.append(parameter.show)
+
+          val name: String = parameter match
+            case parameter: Signatures.MethodParam => parameter.name
+            case parameter                         => parameter.show
+
+          slots += pyrocosm.Slot(name.tt, start, label.length)
+
+        label.append(if typal then "]" else ")")
+
+      signature.returnType.foreach: result =>
+        label.append(": ")
+        label.append(result)
+
+      val symbol: Symbol =
+        if signature.denot.isEmpty then NoSymbol else proper(signature.denot.get.symbol)
+
+      val key: Optional[Text] = if symbol.exists then Inquiry.key(symbol) else Unset
+
+      subjects +=
+        pyrocosm.Subject
+          ( ordinal  = ordinal,
+            sort     = if symbol.exists then sort(symbol) else pyrocosm.Sort.Def,
+            role     = pyrocosm.Role.Use,
+            key      = key,
+            overload = overload(symbol),
+            name     = if key.present then Unset else signature.name.tt )
+
+      alternatives += pyrocosm.Alternative(ordinal, label.toString.tt, List.from(slots))
+
+    pyrocosm.Alternatives
+      ( List.from(subjects), List.from(alternatives), active.max(0), argument.max(0) )

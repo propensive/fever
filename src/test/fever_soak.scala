@@ -432,10 +432,20 @@ def typerSoak(arguments: String*): Unit =
     val toned: java.util.concurrent.LinkedBlockingQueue[Int] =
       java.util.concurrent.LinkedBlockingQueue()
 
+    // What is said of what is asked about a name: the request, and its answer or the reason
+    // it has none.
+    val named: java.util.concurrent.LinkedBlockingQueue[(Text, Optional[Data], Text)] =
+      java.util.concurrent.LinkedBlockingQueue()
+
     object outlet extends Workspace.Outlet:
       def reached(document: Text, version: Int, count: Int, findings: Data): Unit = ()
-      def answered(request: Text, version: Int, payload: Data): Unit = ()
-      def failed(request: Text, reason: Text, detail: Text): Unit = toned.put(-1)
+
+      def answered(request: Text, version: Int, payload: Data): Unit =
+        named.put((request, payload, t""))
+
+      def failed(request: Text, reason: Text, detail: Text): Unit =
+        if request.s.startsWith("n ") then named.put((request, Unset, t"$reason: $detail"))
+        else toned.put(-1)
 
       override def answered(request: Text, version: Int, payload: Data, bulk: Optional[Data])
       :   Unit =
@@ -685,6 +695,110 @@ def typerSoak(arguments: String*): Unit =
         s"$name: ${syntactic(0)} tokens of the syntactic tier in ${syntactic(1)} µs, and " +
           s"${warm(1)} µs once warm; the typed tier made in $made µs ($again, $later); " +
           s"${typed(0)} tokens of it in ${typed(1)} µs"
+
+    // What is asked about a name, of each document as it now is: at places chosen by a
+    // number which is the same each time, each of the methods. An answer which names
+    // something is checked against the text: what a hover names is to be written where it
+    // says, and what is defined in the document is to be written at its site.
+    val chooser: java.util.Random = java.util.Random(7L)
+
+    val asks: Int =
+      Optional(java.lang.System.getenv("FEVER_SOAK_ASKS")).lay(40)(Integer.parseInt(_))
+
+    open.foreach: file =>
+      while !workspace.idle do Thread.sleep(20L)
+      val name: String = file.substring(file.lastIndexOf('/') + 1).nn
+      val text: String = texts(file).s
+      var answered: Int = 0
+      var subjects: Int = 0
+      var refused: Int = 0
+      var odd: Int = 0
+      var offered: Long = 0L
+      var longest: Long = 0L
+      var spent: Long = 0L
+
+      val reasons: scala.collection.mutable.LinkedHashSet[String] =
+        scala.collection.mutable.LinkedHashSet()
+
+      def word(start: Optional[Int], end: Optional[Int]): String =
+        start.lay(""): start =>
+          end.lay(""): end =>
+            if start < 0 || end > text.length || start > end then ""
+            else text.substring(start, end).nn
+
+      def ask(method: Text, offset: Int): Optional[Data] =
+        val id: Text = s"n ${method.s} $offset $file".tt
+
+        val query: Data =
+          if method == Workspace.completion then pyrocosm.Counsels.payload(pyrocosm.Prompt(offset))
+          else pyrocosm.Counsels.payload(pyrocosm.Spot(offset))
+
+        val start: Long = java.lang.System.nanoTime
+        val refusal: Optional[Text] = workspace.ask(id, file.tt, method, query, versions(file))
+
+        val said: (Text, Optional[Data], Text) =
+          if refusal.present then (id, Unset, refusal.or(t"")) else
+            Optional(named.poll(120L, java.util.concurrent.TimeUnit.SECONDS))
+            . or((id, Unset, t"nothing in two minutes"))
+
+        val took: Long = (java.lang.System.nanoTime - start)/1000L
+        spent += took
+        if took > longest then longest = took
+        if said(1).absent then { refused += 1; reasons += said(2).s } else answered += 1
+        said(1)
+
+      // A name of the text, near a place chosen by chance: most places are not names.
+      def somewhere(): Int =
+        var offset: Int = chooser.nextInt(text.length.max(1))
+        var steps: Int = 0
+
+        def letter: Boolean = java.lang.Character.isLetter(text.charAt(offset))
+
+        while steps < 200 && offset < text.length - 1 && !letter do
+          offset += 1
+          steps += 1
+
+        offset
+
+      var round: Int = 0
+
+      while round < asks do
+        val offset: Int = somewhere()
+
+        ask(Workspace.hover, offset).let(pyrocosm.Counsels.hover(_)).let: hover =>
+          hover.subjects.stdlib.headOption.foreach: subject =>
+            subjects += 1
+            val written: String = word(hover.start, hover.end).replace("`", "").nn
+            val known: String = subject.key.or(subject.name.or(t"")).s
+
+            if written.isEmpty || !(known.endsWith(written) || known.isEmpty) then
+              odd += 1
+              if odd <= 3 then out.println(s"    $name $offset: `$written` is said to be $known")
+
+        ask(Workspace.definition, offset).let(pyrocosm.Counsels.sites(_)).let: sites =>
+          sites.sites.stdlib.foreach: site =>
+            if site.path.absent && site.url.absent then
+              val here: String = word(sites.start, sites.end).replace("`", "").nn
+              val there: String = word(site.nameStart, site.nameEnd).replace("`", "").nn
+
+              if here != there then
+                odd += 1
+                if odd <= 3 then out.println(s"    $name $offset: `$here` is defined as `$there`")
+
+        ask(Workspace.typeDefinition, offset)
+        ask(Workspace.highlight, offset)
+
+        ask(Workspace.completion, offset).let(pyrocosm.Counsels.candidates(_)).let: candidates =>
+          offered += candidates.candidates.stdlib.length
+
+        round += 1
+
+      out.println:
+        s"$name: of ${asks*5} asked about a name, $answered answered, in " +
+          s"${spent/(asks*5L).max(1L)} µs each " +
+          s"and $longest µs at most; $subjects hovers named something, $odd of what was named " +
+          s"was not what is written; $offered candidates offered; $refused refused" +
+          (if reasons.isEmpty then "" else reasons.take(3).mkString(" (", "; ", ")"))
 
     val after: Long = heap()
     workspace.shut()

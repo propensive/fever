@@ -62,9 +62,11 @@ object Workspace:
   val typeDefinition: Text = t"textDocument/typeDefinition"
   val highlight: Text = t"textDocument/documentHighlight"
   val completion: Text = t"textDocument/completion"
+  val signature: Text = t"textDocument/signatureHelp"
+  val prompts: List[Text] = List(completion, signature)
 
   val inquiries: List[Text] =
-    List(hover, definition, declaration, typeDefinition, highlight, completion)
+    List(hover, definition, declaration, typeDefinition, highlight) + prompts
 
   val methods: List[Text] = List(symbols, folds, selections, tokens, ranged) + inquiries
 
@@ -276,7 +278,7 @@ final class Workspace private
       val unread: Made = Made.Refusal(Workspace.unknown, t"the query is no offset")
 
       val offset: Optional[Int] =
-        if asked.method == Workspace.completion
+        if Workspace.prompts.has(asked.method)
         then asked.query.let(Payloads.prompt(_)).let(_.offset)
         else asked.query.let(Payloads.spot(_)).let(_.offset)
 

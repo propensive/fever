@@ -2628,6 +2628,15 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == List((t"twice", true, Unset, true, true)))
 
+      test(m"an object is defined where its name is, in a source which was read or typed"):
+        val read = sites(t"o1", Workspace.definition, place(text, t"B.twice") - 1)
+        val typed = sites(t"o2", Workspace.typeDefinition, place(text, t"object A") + 7)
+
+        ( read.lay(Nil)(_.sites.map { site => word(library, site.nameStart, site.nameEnd) }),
+          typed.lay(Nil)(_.sites.map { site => word(text, site.nameStart, site.nameEnd) }) )
+
+      . assert(_ == (List(t"B"), List(t"A")))
+
       test(m"the type of a name is defined where its class is"):
         val said = sites(t"d3", Workspace.typeDefinition, place(text, t"boxed"))
 
@@ -2697,6 +2706,33 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
         (shown.has(t"one val"), shown.has(t"other def"), subjects.map(_.sort))
 
       . assert(_ == (true, true, List(pyrocosm.Sort.Val)))
+
+      test(m"within a call, each declaration it may be of, the one it is, and the parameter"):
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(place(text, t"twice") + 5))
+        workspace.ask(t"g1", file(t"A"), Workspace.signature, query, 1)
+
+        val said: Optional[pyrocosm.Alternatives] =
+          Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS)).let: said =>
+            said(2).let(pyrocosm.Counsels.alternatives(_))
+
+        said.let: said =>
+          val labels: List[Text] = said.alternatives.map(_.label)
+
+          val slots: List[Text] = said.alternatives.map: alternative =>
+            val names: List[String] = alternative.slots.map: slot =>
+              alternative.label.s.substring(slot.start, slot.end).nn
+
+            names.stdlib.mkString(";").tt
+
+          ( labels.stdlib.map(_.s).sorted, slots.stdlib.map(_.s).sorted,
+            said.subjects.map(_.key.or(t"")).stdlib.distinct, labels.stdlib(said.active),
+            said.argument )
+
+      . assert: said =>
+          said ==
+            ( scala.List("twice(n: Int): Int", "twice(n: String): String"),
+              scala.List("n: Int", "n: String"), scala.List(t"p.B.twice"), t"twice(n: Int): Int",
+              0 )
 
       test(m"a source an editor has open is named by the version it has there"):
         workspace.open(file(t"B"), library, 4, group = t"otter")

@@ -3286,6 +3286,78 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == List(true, false))
 
+      // More of something which may be written, by its reference; and the references of
+      // what was offered under a label.
+      def more(id: Text, name: Text, reference: Text): Said =
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Pick(reference))
+        workspace.ask(id, file(name), Workspace.resolve, query, Unset)
+
+        Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+        . or((t"nothing answered", 0, Unset))
+
+      def references(said: Optional[pyrocosm.Candidates], label: Text): scala.List[Text] =
+        said.lay(Nil)(_.candidates.filter(_.label == label)).stdlib.map(_.reference.or(t"none"))
+
+      test(m"more is said of what may be written, by its reference: what it is, and its type"):
+        val (shown, said) = written(t"r1", place(text, t"one", 2))
+        val other: Text = references(said, t"other").headOption.getOrElse(t"none")
+
+        more(t"r2", t"A", other)(2).let(pyrocosm.Counsels.hover(_)).let: hover =>
+          ( hover.subjects.map(_.key), hover.subjects.map(_.sort), hover.signature, hover.typed,
+            hover.start, hover.origin )
+
+      . assert: said =>
+          said ==
+            (List(t"p.A.other"), List(pyrocosm.Sort.Def), t"def other: Int", t"Int", Unset, Unset)
+
+      test(m"of what a release has, the release is said too"):
+        val (shown, said) = written(t"r3", place(text, t"one", 3) - 1)
+        val option: Text = references(said, t"Option").headOption.getOrElse(t"none")
+
+        more(t"r4", t"A", option)(2).let(pyrocosm.Counsels.hover(_)).let: hover =>
+          (hover.subjects.map(_.key), hover.signature, hover.typed, hover.origin.present)
+
+      . assert(_ == (List(t"scala.Option"), t"object Option", t"", true))
+
+      test(m"each of several of one name has a reference of its own"):
+        val (shown, said) = written(t"r5", place(text, t"twice") - 1)
+
+        val signatures: scala.List[Text] =
+          references(said, t"twice").zipWithIndex.map: (reference, index) =>
+            more(t"r6.${index.toString.tt}", t"A", reference)(2).let(pyrocosm.Counsels.hover(_))
+            . lay(t"nothing"): hover =>
+                t"${hover.signature} ${hover.subjects.map(_.overload.present).stdlib.mkString.tt}"
+
+        signatures.map(_.s).sorted
+
+      . assert: said =>
+          said == scala.List("def twice(n: Int): Int true", "def twice(n: String): String true")
+
+      test(m"a reference is of the last answer its document was given, and of no other"):
+        val (first, before) = written(t"r7", place(text, t"one", 2))
+        val old: Text = references(before, t"other").headOption.getOrElse(t"none")
+        val (second, after) = written(t"r8", place(text, t"one", 2))
+        val fresh: Text = references(after, t"other").headOption.getOrElse(t"none")
+
+        ( old != fresh, more(t"r9", t"A", old)(0), more(t"r10", t"K", fresh)(0),
+          more(t"r11", t"A", t"nothing")(0), more(t"r12", t"A", fresh)(2).present )
+
+      . assert(_ == (true, t"r9 stale", t"r10 stale", t"r11 stale", true))
+
+      test(m"a word of the language has no reference, and what is named has one"):
+        val offset: Int = wordy.s.indexOf("twice(tr") + 7
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(offset))
+        workspace.ask(t"r13", file(t"K"), Workspace.completion, query, 1)
+
+        Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+        . let(_(2)).let(pyrocosm.Counsels.candidates(_)).lay(Nil): said =>
+            val words = said.candidates.filter(_.sort == pyrocosm.Sort.Keyword)
+            val named = said.candidates.filter(_.sort != pyrocosm.Sort.Keyword)
+            val unnamed: Boolean = words.stdlib.forall(_.reference.absent)
+            List(words.nil, unnamed, named.nil, named.stdlib.forall(_.reference.present))
+
+      . assert(_ == List(false, true, false, true))
+
       test(m"within a call, each declaration it may be of, the one it is, and the parameter"):
         val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(place(text, t"twice") + 5))
         workspace.ask(t"g1", file(t"A"), Workspace.signature, query, 1)

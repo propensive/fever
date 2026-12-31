@@ -112,6 +112,20 @@ object Inquiry:
       definition: Boolean,
       path:       scala.List[tpd.Tree] )
 
+  // What a candidate which was offered is of, and whether it is the only one of its name.
+  case class Offered(symbol: Symbol, single: Boolean)
+
+  // What may be written at a place, as it is answered; and what each candidate which has a
+  // reference is of, which the reference finds: it is the offer's tag, a dot, and the
+  // candidate's place among these.
+  case class Offer(tag: Text, said: pyrocosm.Candidates, offered: scala.List[Offered]):
+    def apply(reference: Text): Optional[Offered] =
+      val dot: Int = reference.s.lastIndexOf('.')
+
+      if dot < 0 || reference.s.substring(0, dot).nn != tag.s then Unset else
+        val index: Int = reference.s.substring(dot + 1).nn.toIntOption.getOrElse(-1)
+        if index < 0 || index >= offered.length then Unset else offered(index)
+
   // The basis of a place in another source: a version of a buffer, or a text's digest.
   case class Basis(version: Optional[Int] = Unset, digest: Optional[Text] = Unset)
 
@@ -617,7 +631,7 @@ object Inquiry:
   // What may be written at an offset: the extent it replaces, which is what has been typed
   // of a name there, and each candidate: the names, and the words of the language, which
   // are as near as what the class declares.
-  def candidates(offset: Int)(using context: Context): pyrocosm.Candidates =
+  def candidates(offset: Int, tag: Text)(using context: Context): Offer =
     val position: SourcePosition =
       SourcePosition(context.compilationUnit.source, Spans.Span(offset))
 
@@ -657,6 +671,7 @@ object Inquiry:
 
     val subjects: ArrayBuffer[pyrocosm.Subject] = ArrayBuffer()
     val candidates: ArrayBuffer[pyrocosm.Candidate] = ArrayBuffer()
+    val offered: ArrayBuffer[Offered] = ArrayBuffer()
 
     def word(label: String): Unit =
       val rank: Int = candidates.length
@@ -671,7 +686,12 @@ object Inquiry:
       val overload: Optional[Text] = if single then Inquiry.overload(symbol) else Unset
       val sort: pyrocosm.Sort = if symbol.exists then Inquiry.sort(symbol) else pyrocosm.Sort.Val
 
+      val reference: Optional[Text] =
+        if symbol.exists then t"$tag.${offered.length.toString.tt}" else Unset
+
       if symbol.exists then
+        offered += Offered(symbol, single)
+
         subjects +=
           pyrocosm.Subject
             ( ordinal  = ordinal,
@@ -691,16 +711,47 @@ object Inquiry:
             signature  = completion.description.tt,
             key        = key,
             overload   = overload,
-            deprecated = symbol.exists && deprecated(symbol) )
+            deprecated = symbol.exists && deprecated(symbol),
+            reference  = reference )
 
     ordered.foreach: (near, label, completion) => completion.lay(word(label))(entry(_))
 
-    pyrocosm.Candidates
-      ( start      = start.min(offset),
-        end        = offset,
-        partial    = false,
-        candidates = List.from(candidates),
-        subjects   = List.from(subjects) )
+    val said: pyrocosm.Candidates =
+      pyrocosm.Candidates
+        ( start      = start.min(offset),
+          end        = offset,
+          partial    = false,
+          candidates = List.from(candidates),
+          subjects   = List.from(subjects) )
+
+    Offer(tag, said, offered.toList)
+
+  // More of a candidate which was offered (`completionItem/resolve`): its symbol is the one
+  // subject, which has no extent, since it is not written yet; its declaration; the type it
+  // is declared with, which a type, a package or an object has not; and where it is from.
+  // Of several of one name the first is shown, and none is said to be the one.
+  def picked(offered: Offered)(using Context): pyrocosm.Hover =
+    val symbol: Symbol = offered.symbol
+    val key: Optional[Text] = Inquiry.key(symbol)
+
+    val subject: pyrocosm.Subject =
+      pyrocosm.Subject
+        ( ordinal  = 0,
+          sort     = sort(symbol),
+          role     = pyrocosm.Role.Use,
+          key      = key,
+          overload = if offered.single then overload(symbol) else Unset,
+          name     = if key.present then Unset else name(symbol) )
+
+    val typed: Text =
+      if symbol.isType || symbol.is(Flags.Package) || symbol.is(Flags.Module) then t""
+      else shown(symbol.info.finalResultType.widenExpr)
+
+    pyrocosm.Hover
+      ( subjects  = List(subject),
+        signature = signature(symbol),
+        typed     = typed,
+        origin    = origin(symbol) )
 
   // What is shown within an extent of a text which is not written there. `masks` are the
   // extents of the text which were not typed as they are written.

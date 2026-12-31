@@ -126,6 +126,10 @@ object Payloads:
   def prompt(payload: Data): Optional[pyrocosm.Prompt] = pyrocosm.Counsels.prompt(payload)
   def candidates(candidates: pyrocosm.Candidates): Data = pyrocosm.Counsels.payload(candidates)
 
+  // The query of more of a candidate, if that is what the bytes are: it is answered as what
+  // is asked about a name is.
+  def pick(payload: Data): Optional[pyrocosm.Pick] = pyrocosm.Counsels.pick(payload)
+
   def alternatives(alternatives: pyrocosm.Alternatives): Data =
     pyrocosm.Counsels.payload(alternatives)
 

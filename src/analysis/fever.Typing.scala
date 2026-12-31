@@ -560,6 +560,13 @@ extends TypeLoop.Typist:
   private val wholes: HashMap[Text, (Long, Long)] = HashMap()
   private val results: juc.ConcurrentHashMap[Text, Typed] = juc.ConcurrentHashMap()
 
+  // What was last offered for each document, which is of the driver there is, and is let go
+  // with it; how many offers have been made; and what no other typer's offers begin with,
+  // so that a reference which was made before this one began is not taken for one of its own.
+  private val offers: juc.ConcurrentHashMap[Text, Inquiry.Offer] = juc.ConcurrentHashMap()
+  private val offered: juca.AtomicInteger = juca.AtomicInteger()
+  private val stamp: Text = java.lang.Long.toHexString(java.lang.System.nanoTime).nn.tt
+
   // The sources of the module which are files, as they are known to be now.
   private val files: juc.ConcurrentHashMap[Text, java.lang.Boolean] = juc.ConcurrentHashMap()
   sources.each(files.put(_, java.lang.Boolean.TRUE))
@@ -631,6 +638,7 @@ extends TypeLoop.Typist:
       marred.clear()
       unfit.clear()
       results.clear()
+      offers.clear()
       buffers.each: (file, text) => handed(file) = text
       val arguments: scala.List[String] = Typing.arguments(options).map(_.s).stdlib
       val texts: scala.List[(String, String)] = buffers.stdlib.map: (file, text) => (file.s, text.s)
@@ -669,6 +677,7 @@ extends TypeLoop.Typist:
     marred.clear()
     unfit.clear()
     results.clear()
+    offers.clear()
 
   // The driver's run is stuck, and so is the thread which asked for it: it is let go from
   // another, and whatever that run comes to is not kept. It is not shut from here: the
@@ -1227,8 +1236,12 @@ extends TypeLoop.Typist:
                 // Nothing is known of what may be written within a mask, until its text is
                 // typed in its place (§4.4): more typing may find what is not here.
                 case Workspace.completion =>
-                  if !masked then Payloads.candidates(Inquiry.candidates(offset))
-                  else Payloads.candidates(pyrocosm.Candidates(offset, offset, true, Nil))
+                  if masked then Payloads.candidates(pyrocosm.Candidates(offset, offset, true, Nil))
+                  else
+                    val tag: Text = t"$stamp.${offered.incrementAndGet().toString.tt}"
+                    val offer: Inquiry.Offer = Inquiry.candidates(offset, tag)
+                    offers.put(document, offer)
+                    Payloads.candidates(offer.said)
 
                 case Workspace.signature =>
                   if masked then Payloads.alternatives(pyrocosm.Alternatives(Nil, Nil))
@@ -1244,5 +1257,22 @@ extends TypeLoop.Typist:
                   else Payloads.sites(Inquiry.sites(tree, offset, typal, here, others))
         catch case NonFatal(error) => Unset
 
+  // More of a candidate which was offered for a document, by its reference: which is to be
+  // of the last offer made for the document, and of the driver there is, since what a
+  // candidate is of is the driver's. Nothing, if it is not. Asked on the typer's thread.
+  def picked(document: Text, reference: Text): Optional[Data] =
+    val file = host.file(document)
+
+    Optional(offers.get(document)).let(_(reference)).let: offered =>
+      Optional(session.get).let: driver =>
+        try
+          driver.ask: session =>
+            Optional(session.unit(file.s)).let: unit =>
+              given context: Contexts.Context = session.context.fresh.setCompilationUnit(unit)
+              Payloads.hover(Inquiry.picked(offered))
+        catch case NonFatal(error) => Unset
+
   // A document is closed: what was made of it is let go.
-  def close(document: Text): Unit = results.remove(document).unit
+  def close(document: Text): Unit =
+    results.remove(document)
+    offers.remove(document).unit

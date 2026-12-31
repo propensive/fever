@@ -1879,6 +1879,7 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
             events.put(t"run ${revision.version} on $thread")
 
             if revision.text.contains(t"throw") then throw RuntimeException("thrown")
+            else if revision.text.contains(t"deep") then throw StackOverflowError("deep")
             else if revision.text.contains(t"skip") then TypeLoop.Ending.Skipped(t"it is not typed")
             else if revision.text.contains(t"stuck") then
               released.await()
@@ -1985,6 +1986,28 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
         events.filter(_ != t"run 1 on typer")
 
       . assert(_ == List(t"renew", t"failed q1 java.lang.RuntimeException: thrown", t"renew"))
+
+      test(m"a run which exhausts the stack is one which throws, and its thread goes on"):
+        val rig = Rig()
+        rig.texts.put(one, Revision(t"object One // deep\n", 1))
+        rig.agenda.open(one, 1, rig.now)
+        rig.agenda.request(one, t"q1", true, rig.now)
+        var events: List[Text] = Nil
+
+        def renewed: Int = events.filter(_ == t"renew").stdlib.length
+
+        while renewed < 2 && !events.has(t"nothing in twenty seconds")
+        do events = events + List(rig.next())
+
+        rig.change(t"object One\n", 2)
+        val after: List[Text] = List(rig.next(), rig.next())
+        rig.close()
+        (events.filter(_ != t"run 1 on typer"), after)
+
+      . assert: said =>
+          said ==
+            ( List(t"renew", t"failed q1 java.lang.StackOverflowError: deep", t"renew"),
+              List(t"run 2 on typer", t"reached 2 true") )
 
       test(m"a text which cannot be typed refuses what waited for it, and what asks after"):
         val rig = Rig()

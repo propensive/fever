@@ -100,6 +100,16 @@ object TypeLoop:
 
   private val stack: Long = 64L*1024*1024
 
+  // Whether a thread of the analysis goes on after something is thrown: it does unless that
+  // is fatal, and it does when the stack was exhausted. The compiler recurses as deeply as
+  // the text is nested, and without end where it has a fault; that is on the session's
+  // thread, whose stack has unwound by the time it is heard of here, and it is the run's
+  // failure and not the JVM's.
+  private[fever] def survivable(error: Throwable): Boolean = error match
+    case error: StackOverflowError => true
+    case NonFatal(error)           => true
+    case _                         => false
+
   // What is said of something thrown: its class, what it said, and where it was thrown from,
   // which is all there is to tell one of the compiler's assertions from another.
   private[fever] def reason(error: Throwable): Text =
@@ -135,6 +145,7 @@ final class TypeLoop
   private val watcher: Thread = start(t"$name (watch)", 0L, () => oversee())
 
   private def reason(error: Throwable): Text = TypeLoop.reason(error)
+  private def lasting(error: Throwable): Boolean = TypeLoop.survivable(error)
 
   private def oversee(): Unit = if agenda.stuck(clock) then listener.stuck()
 
@@ -150,7 +161,7 @@ final class TypeLoop
 
           val ending: Ending =
             try typist.run(path, revision, cause == Cause.Whole)
-            catch case NonFatal(error) => Ending.Failed(reason(error))
+            catch case error: Throwable if lasting(error) => Ending.Failed(reason(error))
 
           if retired() == 0 then ending match
             case Ending.Cancelled =>
@@ -185,17 +196,20 @@ final class TypeLoop
         case Turn.Answer(path, version, requests) =>
           requests.each: request =>
             try listener.answer(path, version, request)
-            catch case NonFatal(error) => listener.failed(path, request, reason(error))
+            catch case error: Throwable if lasting(error) =>
+              listener.failed(path, request, reason(error))
 
         // A driver which cannot be made again is no better for being asked twice: the
         // agenda is told it has been, and the next run says what is wrong with it.
         case Turn.Renew =>
-          try typist.renew() catch case NonFatal(error) => ()
+          try typist.renew() catch case error: Throwable if lasting(error) => ()
           agenda.renewed()
 
         // What the other documents were typed against may have changed with the source.
         case Turn.Reread(file) =>
-          val renew: Boolean = try typist.reread(file) catch case NonFatal(error) => true
+          val renew: Boolean =
+            try typist.reread(file) catch case error: Throwable if lasting(error) => true
+
           if renew then agenda.renew(clock()) else agenda.disturb()
 
         case _ =>

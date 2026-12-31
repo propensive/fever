@@ -32,8 +32,6 @@
                                                                                                   */
 package fever
 
-import scala.util.control.NonFatal
-
 import soundness.*
 
 // The parser's thread of one workspace (doc/lsp.md §2): it does, one at a time, whatever the
@@ -85,14 +83,15 @@ final class ParseLoop
           try
             val parsed = parsing.parse(path, revision, previous)
             listener.reached(path, parsed, documents.store(path, parsed))
-          catch case NonFatal(error) =>
+          catch case error: Throwable if TypeLoop.survivable(error) =>
             documents.fail(path, revision.version).each(listener.failed(path, _, reason(error)))
 
         // A parse which cannot be carried, or which the compiler's scanner throws on being
         // asked about, is no failure: the text is parsed instead.
         case Step.Carry(path, parsed, edits, revision) =>
           val carried: Optional[Parsed] =
-            try parsing.carry(parsed, edits, revision) catch case NonFatal(error) => Unset
+            try parsing.carry(parsed, edits, revision)
+            catch case error: Throwable if TypeLoop.survivable(error) => Unset
 
           carried.lay(documents.uncarried(path, revision.version)): carried =>
             listener.reached(path, carried, documents.store(path, carried))
@@ -100,7 +99,8 @@ final class ParseLoop
         case Step.Answer(path, parsed, requests) =>
           requests.each: request =>
             try listener.answer(path, parsed, request)
-            catch case NonFatal(error) => listener.failed(path, request, reason(error))
+            catch case error: Throwable if TypeLoop.survivable(error) =>
+              listener.failed(path, request, reason(error))
 
         case _ =>
           open = false

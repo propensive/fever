@@ -203,16 +203,6 @@ object Typing:
   val prompted: Long = 30L*1024L/residue
   val placed: Long = 100L*1024L/residue
 
-  // The compiler keeps, in the base of a context, the header of every source a position has
-  // been asked of, and so the source, until a run begins there (`Parsing`): and no run does
-  // in the base the driver parses in. It keeps the map to its own package, so it is reached
-  // by its accessor, which the JVM does not hide.
-  private def tidy(context: Contexts.Context): Unit =
-    try
-      val accessor = Universal.getClass(context.base).getMethod("magicHeaderCache").nn
-      Universal.cast[scala.collection.mutable.Map[?, ?]](accessor.invoke(context.base).nn).clear()
-    catch case NonFatal(error) => ()
-
   private def digest(text: String): Text =
     val hash = java.security.MessageDigest.getInstance("SHA-256").nn
     val bytes = hash.digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)).nn
@@ -849,9 +839,7 @@ extends TypeLoop.Typist:
   // its own.
   private def outline(driver: Interactive, file: Text, text: Text): Shape =
     val parsed = driver.parse(file.s, text.s)
-
-    try Typing.shape(parsed.tree, text.s, scala.Nil)(using parsed.context)
-    finally Typing.tidy(parsed.context)
+    Typing.shape(parsed.tree, text.s, scala.Nil)(using parsed.context)
 
   // What the driver has of a source which it has not been asked to type: the buffer it was
   // made with, or the file.
@@ -874,7 +862,6 @@ extends TypeLoop.Typist:
     val parsed = driver.parse(file.s, draft.text.s)
 
     if parsed.diagnostics.exists(_.level == Level.ERROR) then
-      Typing.tidy(parsed.context)
       Verdict.Never(t"the text does not parse")
     else if draft.masks.nil then
       Verdict.Ready
@@ -888,10 +875,8 @@ extends TypeLoop.Typist:
       def fits(extent: Extent): Boolean = Typing.spanned(parsed.tree, extent)(using parsed.context)
 
       val stood: Optional[untpd.Tree] =
-        try
-          Typing.stand(parsed.tree, draft.masks, mask => untpd.EmptyTree, want(_))
-            ( using parsed.context )
-        finally Typing.tidy(parsed.context)
+        Typing.stand(parsed.tree, draft.masks, mask => untpd.EmptyTree, want(_))
+          ( using parsed.context )
 
       if stood.absent then Verdict.Never(t"a mask cannot be stood for")
       else if wanted.isEmpty then Verdict.Ready
@@ -1493,10 +1478,7 @@ extends TypeLoop.Typist:
           else Inquiry.Basis(Unset, Inquiry.digest(text))
 
       def parsed(path: Text): Optional[untpd.Tree] =
-        text(path).let: text =>
-          val parsed = driver.parse(driver.name(path.s), text.s)
-          Typing.tidy(parsed.context)
-          parsed.tree
+        text(path).let: text => driver.parse(driver.name(path.s), text.s).tree
 
   // More of a candidate which was offered for a document, by its reference: which is to be
   // of the last offer made for the document, and of the driver there is, since what a

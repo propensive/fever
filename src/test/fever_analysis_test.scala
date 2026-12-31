@@ -3629,13 +3629,41 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
           val defined: Int = chained.s.indexOf("val doubled") + 4
           said == (t"scale: Int", t"Int", List(t"doubled ${defined.toString.tt}"))
 
+      def marked(id: Text, offset: Int, version: Int): List[Text] =
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Spot(offset))
+
+        queried(id, Workspace.highlight, query, version)(2).let(pyrocosm.Counsels.marks(_))
+        . lay(Nil): said =>
+            said.marks.map: mark =>
+              val access: Text = pyrocosm.Counsels.word(mark.access)
+              t"${chained.s.substring(mark.start - 2, mark.end).nn} $access"
+
+      test(m"a name within a mask is marked there, and wherever else it is written"):
+        marked(t"m4a", chained.s.indexOf("_ + scale") + 5, 5)
+
+      . assert(_ == List(t"l(scale write", t"_*scale read", t"+ scale read"))
+
+      test(m"and a name which is not within one is marked within it too"):
+        marked(t"m4b", chained.s.indexOf("val doubled") + 5, 5)
+
+      . assert(_ == List(t"l doubled write", t"  doubled read"))
+
+      val hinted: Text = swapped(t"B.twice(scale).")
+
+      test(m"what is shown which is not written is shown within a mask too"):
+        turned(6, chained, hinted)
+        val shown: List[Text] = hints(t"m4c", t"X", hinted, version = 6)
+        (shown.has(t"parameter ice(<n = |4)\n"), shown.has(t"parameter ice(<n = |sca"))
+
+      . assert(_ == (true, true))
+
       val called: Text = swapped(t"B.twice(")
 
       test(m"and within a call which is not closed, the declarations it may be of"):
-        turned(6, chained, called)
+        turned(7, hinted, called)
         val open: Int = called.s.indexOf("B.twice(\n") + 8
         val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(open))
-        val said: Said = queried(t"m6", Workspace.signature, query, 6)
+        val said: Said = queried(t"m6", Workspace.signature, query, 7)
 
         said(2).let(pyrocosm.Counsels.alternatives(_)).lay(scala.Nil): said =>
           said.alternatives.stdlib.map(_.label.s).sorted
@@ -3646,8 +3674,8 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
         t"${sound.s.replace("  def total", "  val more = items.\n\n  def total").nn}"
 
       test(m"a member which is being written is typed among the members it is put with"):
-        turned(7, called, membered)
-        val (shown, said) = offered(t"m7", membered.s.indexOf("items.\n") + 6, 7)
+        turned(8, called, membered)
+        val (shown, said) = offered(t"m7", membered.s.indexOf("items.\n") + 6, 8)
         (shown.has(t"map def"), shown.has(t"total def"))
 
       . assert(_ == (true, false))
@@ -3655,8 +3683,8 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
       val topped: Text = t"${sound}\nva\n"
 
       test(m"and a name alone at the top of a source may be a word which begins a definition"):
-        turned(8, membered, topped)
-        val (shown, said) = offered(t"m8", topped.length - 1, 8)
+        turned(9, membered, topped)
+        val (shown, said) = offered(t"m8", topped.length - 1, 9)
         shown.filter(_.s.endsWith(" keyword"))
 
       . assert(_ == List(t"val keyword", t"var keyword"))

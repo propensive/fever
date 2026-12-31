@@ -453,65 +453,96 @@ object Inquiry:
   // Every place in the source the symbol at an offset is named: where it is defined or
   // assigned to is a write, another use of a value a read, and of a type, or of anything
   // where it is imported, neither.
-  def marks(root: tpd.Tree, offset: Int)(using context: Context): pyrocosm.Marks =
-    named(root, offset).lay(pyrocosm.Marks(Nil)): named =>
-      val found: ArrayBuffer[pyrocosm.Mark] = ArrayBuffer()
-      val source = context.compilationUnit.source
+  //
+  // A text with masks is typed in parts: the document's tree, in which something stands for
+  // each mask, and each mask's text, typed in its place. `masks` are the extents of the
+  // masks; `within` is the mask the offset is in, if it is in one, and `others` the rest. A
+  // name is looked for in all of them, and what stands for a mask is not a use of anything.
+  def marks
+    ( root:   tpd.Tree,
+      offset: Int,
+      masks:  List[(Int, Int)]  = Nil,
+      within: Optional[Apart]   = Unset,
+      others: scala.List[Apart] = scala.Nil )
+    ( using context: Context )
+  :   pyrocosm.Marks =
 
-      def mark(span: Spans.Span, access: pyrocosm.Access): Unit =
-        if span.exists && span.end > span.start
-        then found += pyrocosm.Mark(span.start, span.end, access)
+    val named: Optional[Named] =
+      within.lay(Inquiry.named(root, offset)): apart =>
+        Inquiry.named(apart.root, offset)(using apart.context)
 
-      def usage: pyrocosm.Access =
-        if named.symbol.isType || named.symbol.is(Flags.Package) then pyrocosm.Access.Plain
-        else pyrocosm.Access.Read
+    named.lay(pyrocosm.Marks(Nil)): named =>
+      def hidden(mark: pyrocosm.Mark): Boolean =
+        masks.stdlib.exists: (start, end) => mark.start <= end && start <= mark.end
 
-      def defined: pyrocosm.Access =
-        if named.symbol.isType then pyrocosm.Access.Plain else pyrocosm.Access.Write
+      val whole: scala.List[pyrocosm.Mark] =
+        uses(named.symbol, root, context.compilationUnit.source).filter(!hidden(_))
 
-      def same(tree: tpd.Tree): Boolean =
-        (tree.source eq source) && tree.span.exists && !tree.span.isSynthetic &&
-          meant(tree) == named.symbol
+      val parts: scala.List[pyrocosm.Mark] =
+        (within.lay(scala.Nil)(scala.List(_)) ::: others).flatMap: apart =>
+          uses(named.symbol, apart.root, apart.source)(using apart.context)
 
-      val traverser: tpd.TreeTraverser = new tpd.TreeTraverser:
-        def traverse(tree: tpd.Tree)(using Context): Unit =
-          tree match
-            case tree: tpd.Assign =>
-              tree.lhs match
-                case lhs: tpd.Ident if same(lhs)  => mark(lhs.span, pyrocosm.Access.Write)
-                case lhs: tpd.Select if same(lhs) => mark(lhs.nameSpan, pyrocosm.Access.Write)
-                case _                            => ()
-
-              tree.lhs match
-                case lhs: tpd.Select => traverse(lhs.qualifier)
-                case _               => ()
-
-              traverse(tree.rhs)
-
-            case tree: tpd.NamedDefTree =>
-              if same(tree) then mark(tree.nameSpan, defined)
-              traverseChildren(tree)
-
-            case tree: tpd.Ident =>
-              if same(tree) then mark(tree.span, usage)
-
-            case tree: tpd.Select =>
-              if same(tree) then mark(tree.nameSpan, usage)
-              traverseChildren(tree)
-
-            // A name in an import is of the symbol too, though the typer has not said so.
-            case tree: tpd.Import =>
-              if tree.source eq source then brought(tree).foreach: (symbols, spans) =>
-                if symbols.contains(named.symbol) then spans.foreach(mark(_, pyrocosm.Access.Plain))
-
-              traverse(tree.expr)
-
-            case _ =>
-              traverseChildren(tree)
-
-      traverser.traverse(root)
-      val sorted: scala.List[pyrocosm.Mark] = found.toList.distinct.sortBy(_.start)
+      val sorted: scala.List[pyrocosm.Mark] = (whole ::: parts).distinct.sortBy(_.start)
       pyrocosm.Marks(List.from(sorted))
+
+  // Where a symbol is named in a tree whose text is `source`.
+  private def uses(symbol: Symbol, root: tpd.Tree, source: SourceFile)(using Context)
+  :   scala.List[pyrocosm.Mark] =
+
+    val found: ArrayBuffer[pyrocosm.Mark] = ArrayBuffer()
+
+    def mark(span: Spans.Span, access: pyrocosm.Access): Unit =
+      if span.exists && span.end > span.start
+      then found += pyrocosm.Mark(span.start, span.end, access)
+
+    def usage: pyrocosm.Access =
+      if symbol.isType || symbol.is(Flags.Package) then pyrocosm.Access.Plain
+      else pyrocosm.Access.Read
+
+    def defined: pyrocosm.Access =
+      if symbol.isType then pyrocosm.Access.Plain else pyrocosm.Access.Write
+
+    def same(tree: tpd.Tree): Boolean =
+      (tree.source eq source) && tree.span.exists && !tree.span.isSynthetic && meant(tree) == symbol
+
+    val traverser: tpd.TreeTraverser = new tpd.TreeTraverser:
+      def traverse(tree: tpd.Tree)(using Context): Unit =
+        tree match
+          case tree: tpd.Assign =>
+            tree.lhs match
+              case lhs: tpd.Ident if same(lhs)  => mark(lhs.span, pyrocosm.Access.Write)
+              case lhs: tpd.Select if same(lhs) => mark(lhs.nameSpan, pyrocosm.Access.Write)
+              case _                            => ()
+
+            tree.lhs match
+              case lhs: tpd.Select => traverse(lhs.qualifier)
+              case _               => ()
+
+            traverse(tree.rhs)
+
+          case tree: tpd.NamedDefTree =>
+            if same(tree) then mark(tree.nameSpan, defined)
+            traverseChildren(tree)
+
+          case tree: tpd.Ident =>
+            if same(tree) then mark(tree.span, usage)
+
+          case tree: tpd.Select =>
+            if same(tree) then mark(tree.nameSpan, usage)
+            traverseChildren(tree)
+
+          // A name in an import is of the symbol too, though the typer has not said so.
+          case tree: tpd.Import =>
+            if tree.source eq source then brought(tree).foreach: (symbols, spans) =>
+              if symbols.contains(symbol) then spans.foreach(mark(_, pyrocosm.Access.Plain))
+
+            traverse(tree.expr)
+
+          case _ =>
+            traverseChildren(tree)
+
+    traverser.traverse(root)
+    found.toList
 
   private def deprecated(symbol: Symbol)(using Context): Boolean =
     try symbol.isDeprecated catch case NonFatal(error) => false
@@ -650,13 +681,16 @@ object Inquiry:
   // What is within a mask, typed apart from the rest (doc/lsp.md §4.4): its tree, as the
   // parser has it and as it is typed, whose offsets are the document's; the trees of the
   // document the mask is within, the innermost first; the text as it is written, which the
-  // compiler was not given; and the context it was typed in.
+  // compiler was not given; the context it was typed in; and how far the text is as the
+  // parser read it, which is to the first thing it made nothing of: what follows that is
+  // whatever the parser went on with.
   class Apart
     ( val root:    tpd.Tree,
       val parsed:  untpd.Tree,
       val outer:   scala.List[tpd.Tree],
       val source:  SourceFile,
-      val context: Context )
+      val context: Context,
+      val sound:   Int )
 
   // The text of a mask is parsed by itself, with whatever the parser makes of it, and typed
   // in place: in the context the document's tree gives where the mask is, against the type
@@ -738,9 +772,10 @@ object Inquiry:
     // by what the mask lies in.
     // A name alone is nothing a package may hold, and is read as a statement is, so that
     // what it may be the beginning of can be said.
+    val heard: StoreReporter = StoreReporter(null)
+
     val parsed: scala.List[untpd.Tree] =
-      given parsing: Context =
-        context.fresh.setReporter(StoreReporter(null)).setCompilationUnit(unit)
+      given parsing: Context = context.fresh.setReporter(heard).setCompilationUnit(unit)
 
       def parser: Parsers.Parser = Parsers.Parser(source, first, limit)
 
@@ -793,8 +828,10 @@ object Inquiry:
         around.fresh.setOwner(owner).setNewScope.setNewTyperState().setFreshGADTBounds
         . setReporter(StoreReporter(null)).setSource(source).withPhase(Phases.typerPhase)
 
+      val faults: scala.List[Int] = heard.allErrors.map(_.pos).filter(_.exists).map(_.start)
+      val sound: Int = if !heard.hasErrors then limit else faults.minOption.getOrElse(first)
       val typed: tpd.Tree = typing.typer.typedExpr(block, wanted)(using typing)
-      Apart(typed, block, standing.lay(outer)(_ :: outer), source, typing)
+      Apart(typed, block, standing.lay(outer)(_ :: outer), source, typing, sound)
 
   // What may be written at an offset: the extent it replaces, which is what has been typed
   // of a name there, and each candidate: the names, and the words of the language, which
@@ -1004,13 +1041,20 @@ object Inquiry:
         origin    = origin(symbol) )
 
   // What is shown within an extent of a text which is not written there. `masks` are the
-  // extents of the text which were not typed as they are written.
-  def inlays(root: tpd.Tree, start: Int, end: Int, masks: List[(Int, Int)])
+  // extents of the text which were not typed as they are written. The tree is the
+  // document's, unless it is of `apart`, the text of a mask typed in its place: of which
+  // nothing is shown that is of anything which reaches what is not as it is written.
+  def inlays
+    ( root:  tpd.Tree,
+      start: Int,
+      end:   Int,
+      masks: List[(Int, Int)],
+      apart: Optional[SourceFile] = Unset )
     ( using context: Context )
   :   pyrocosm.Inlays =
 
     val found: ArrayBuffer[pyrocosm.Inlay] = ArrayBuffer()
-    val source = context.compilationUnit.source
+    val source: SourceFile = apart.or(context.compilationUnit.source)
     val text: String = source.textContent
 
     def hidden(from: Int, to: Int): Boolean =
@@ -1081,7 +1125,9 @@ object Inquiry:
 
     def typed(tree: tpd.ValOrDefDef, offset: Int): Unit =
       def kind: Symbol = if tree.tpt.tpe.isErroneous then NoSymbol else tree.tpt.tpe.typeSymbol
-      hint(offset, Inquiry.typeHint, false, kind)(": "+shown(tree.tpt.tpe))
+
+      if apart.absent || !tree.tpt.tpe.isErroneous
+      then hint(offset, Inquiry.typeHint, false, kind)(": "+shown(tree.tpt.tpe))
 
     // What an argument which was not written is: the given it refers to, or is made by.
     def giver(tree: tpd.Tree): Symbol = tree match
@@ -1137,9 +1183,12 @@ object Inquiry:
       val method: Symbol = tree.fun.symbol
       val begun: Int = if tree.fun.span.exists then tree.fun.span.end else 0
 
+      val whole: Boolean = apart.absent || !hidden(tree.span.start, tree.span.end)
+
       val plain: Boolean =
-        written(tree) && written(tree.fun) && method.exists && !method.is(Flags.JavaDefined) &&
-          after(begun) < text.length && text.charAt(after(begun)) == '('
+        whole && written(tree) && written(tree.fun) && method.exists &&
+          !method.is(Flags.JavaDefined) && after(begun) < text.length &&
+          text.charAt(after(begun)) == '('
 
       if plain then tree.fun.tpe.widen match
         case kind: Types.MethodType =>
@@ -1161,7 +1210,8 @@ object Inquiry:
     // that of what it applies, which is to be written here.
     def supplied(tree: tpd.Apply): Boolean =
       (tree.source eq source) && tree.span.exists && !tree.span.isZeroExtent &&
-        !tree.args.isEmpty && tree.args.forall(provided)
+        (apart.absent || !hidden(tree.span.start, tree.span.end)) && !tree.args.isEmpty &&
+        tree.args.forall(provided)
 
     val told: java.util.IdentityHashMap[tpd.Tree, Unit] = java.util.IdentityHashMap()
 
@@ -1221,6 +1271,33 @@ object Inquiry:
 
     val ordered: scala.List[pyrocosm.Inlay] =
       found.toList.distinct.sortBy: inlay => (inlay.offset, !inlay.before, inlay.kind.s)
+
+    pyrocosm.Inlays(List.from(subjects), List.from(ordered))
+
+  // What is shown of a document and of a part of it which was typed apart, as one: a
+  // subject which both have is one subject.
+  def joined(whole: pyrocosm.Inlays, part: pyrocosm.Inlays): pyrocosm.Inlays =
+    val subjects: ArrayBuffer[pyrocosm.Subject] = ArrayBuffer.from(whole.subjects.stdlib)
+
+    def alike(left: pyrocosm.Subject, right: pyrocosm.Subject): Boolean =
+      left.copy(ordinal = 0) == right.copy(ordinal = 0)
+
+    val ordinals: scala.collection.immutable.Map[Int, Int] =
+      part.subjects.stdlib.map: subject =>
+        val index: Int = subjects.indexWhere(alike(_, subject))
+
+        if index >= 0 then subject.ordinal -> subjects(index).ordinal else
+          subjects += subject.copy(ordinal = subjects.length)
+          subject.ordinal -> (subjects.length - 1)
+
+      . toMap
+
+    val moved: scala.List[pyrocosm.Inlay] = part.inlays.stdlib.toList.map: inlay =>
+      inlay.copy(ordinal = inlay.ordinal.let(ordinals(_)))
+
+    val ordered: scala.List[pyrocosm.Inlay] =
+      (whole.inlays.stdlib.toList ::: moved).distinct.sortBy: inlay =>
+        (inlay.offset, !inlay.before, inlay.kind.s)
 
     pyrocosm.Inlays(List.from(subjects), List.from(ordered))
 

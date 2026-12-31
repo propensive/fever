@@ -1370,13 +1370,19 @@ extends TypeLoop.Typist:
               // What is within a mask was not typed with the document: its text is typed
               // now, in its place (§4.4), and what is asked of a place within it is asked
               // of that. Nothing, if the compiler makes nothing of it.
-              val apart: Optional[Inquiry.Apart] = mask.let: mask =>
-                if method == Workspace.highlight || method == Workspace.inlay then Unset
-                else
+              def placed(mask: Masks.Mask): Optional[Inquiry.Apart] =
+                val found: Optional[Inquiry.Apart] =
                   try Inquiry.apart(tree, draft.written, mask)
                   catch case NonFatal(error) => Unset
 
-              if apart.present then spent.addAndGet(Typing.placed)
+                if found.present then spent.addAndGet(Typing.placed)
+                found
+
+              // What is asked of the whole text is asked of every mask, and not of one.
+              val apart: Optional[Inquiry.Apart] =
+                if method == Workspace.highlight || method == Workspace.inlay then Unset
+                else mask.let(placed(_))
+
               if method == Workspace.completion then spent.addAndGet(Typing.prompted)
 
               method match
@@ -1386,11 +1392,18 @@ extends TypeLoop.Typist:
                     apart.lay(pyrocosm.Hover(Nil)): apart =>
                       Inquiry.hover(apart.root, offset)(using apart.context)
 
-                // Where a name within a mask is used outside it is not known of a tree
-                // which is two, and nothing is said of it.
+                // A name is used in the document's tree and in the text of each mask: one
+                // within a mask whose text cannot be typed is not known, and nothing is said
+                // of it; and what is used within such a mask is not said.
                 case Workspace.highlight =>
-                  if masked then Payloads.marks(pyrocosm.Marks(Nil))
-                  else Payloads.marks(Inquiry.marks(tree, offset))
+                  val within: Optional[Inquiry.Apart] = mask.let(placed(_))
+
+                  if masked && within.absent then Payloads.marks(pyrocosm.Marks(Nil)) else
+                    val others: scala.List[Inquiry.Apart] =
+                      standing.stdlib.toList.filter(!about(_)).flatMap: other =>
+                        placed(other).lay(scala.Nil)(scala.List(_))
+
+                    Payloads.marks(Inquiry.marks(tree, offset, masks, within, others))
 
                 // Where a mask's text cannot be typed, nothing is known of what may be
                 // written there: more typing may find what is not here.
@@ -1409,8 +1422,29 @@ extends TypeLoop.Typist:
                     apart.lay(pyrocosm.Alternatives(Nil, Nil)): apart =>
                       Inquiry.alternatives(apart.root, offset)(using apart.context)
 
+                // What is shown within a mask is of its text, typed in its place, as far
+                // as the parser read it as it is written.
                 case Workspace.inlay =>
-                  Payloads.inlays(Inquiry.inlays(tree, offset, until, masks))
+                  val whole: pyrocosm.Inlays = Inquiry.inlays(tree, offset, until, masks)
+
+                  def within(mask: Masks.Mask): Boolean =
+                    mask.extent.start <= until && offset <= mask.extent.end
+
+                  val every: pyrocosm.Inlays =
+                    standing.stdlib.toList.filter(within(_)).foldLeft(whole): (said, mask) =>
+                      placed(mask).lay(said): apart =>
+                        val from: Int = offset.max(mask.extent.start)
+                        val to: Int = until.min(mask.extent.end)
+
+                        val unsound: List[(Int, Int)] = List((apart.sound, mask.extent.end))
+
+                        val part: pyrocosm.Inlays =
+                          Inquiry.inlays(apart.root, from, to, unsound, apart.source)
+                            ( using apart.context )
+
+                        Inquiry.joined(said, part)
+
+                  Payloads.inlays(every)
 
                 case _ =>
                   val typal: Boolean = method == Workspace.typeDefinition

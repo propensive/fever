@@ -311,7 +311,9 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
 
   // The driver is to be let go, and none made until something is asked of a document or one
   // is opened or changed (doc/lsp.md §14.2, parking): nothing is typed in the background
-  // meanwhile, since that is what would make one. A run in progress is abandoned.
+  // meanwhile, nor is a source read again, since that is what would make one. A run in
+  // progress is abandoned. A request which is waiting is still answered, from a run of a
+  // driver made for it: the agenda is then resting no longer (`step`).
   def rest(now: Long): Unit = lock:
     resting() = 1
     renewing() = 1
@@ -402,8 +404,10 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
 
       // A source to be read again is read before anything is typed in the background, which
       // may be typed against it. It is taken from those waiting only when it is what is done.
+      // Nor is one read while the agenda rests: it would be read into a driver, and there is
+      // to be none.
       def rereading: Optional[Turn] =
-        if rereads.isEmpty then Unset else
+        if rereads.isEmpty || resting() != 0 then Unset else
           val file = rereads.head
           rereads -= file
           Turn.Reread(file)
@@ -415,12 +419,21 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
 
       val answering: Optional[Turn] = answered
 
-      if answering.present then answering.or(soonest) else
-        val pressing: Optional[Turn] = urgent
+      val turn: Turn =
+        if answering.present then answering.or(soonest) else
+          val pressing: Optional[Turn] = urgent
 
-        if pressing.present then pressing.or(soonest) else
-          val reading: Optional[Turn] = rereading
-          if reading.present then reading.or(soonest) else idle.or(soonest)
+          if pressing.present then pressing.or(soonest) else
+            val reading: Optional[Turn] = rereading
+            if reading.present then reading.or(soonest) else idle.or(soonest)
+
+      // A run which is made while the agenda rests is for a request which was waiting when it
+      // came to rest: it makes a driver, and so the agenda rests no longer, and says so.
+      turn match
+        case Turn.Type(_, _, _) => resting() = 0
+        case _                  => ()
+
+      turn
 
   // A run has begun, of this version of the document's text, which may be newer than the
   // one the turn named. It is given a number, which is how its end is told from the end of a

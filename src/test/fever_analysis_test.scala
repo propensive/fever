@@ -1804,6 +1804,56 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == (1, t"renew", t"type One 2 Background"))
 
+      test(m"an agenda which rests lets its driver go, and types nothing until it is stirred"):
+        val desk = typed()
+        desk.agenda.rest(0L)
+        val first = show(desk.agenda.step(0L))
+        desk.agenda.renewed()
+        val second = show(desk.agenda.step(1000*ms))
+        val rested = desk.agenda.rested
+        val idle = desk.agenda.idle
+        desk.agenda.change(one, 2, 2000*ms)
+        (first, second, rested, idle, desk.agenda.rested, show(desk.agenda.step(3000*ms)))
+
+      . assert(_ == (t"renew", t"idle", true, true, false, t"type One 2 Background"))
+
+      test(m"an agenda which rests stops the run there is"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 0L)
+        val id = desk.agenda.begin(one, 2, Agenda.Cause.Edited, 200*ms)
+        desk.agenda.rest(200*ms)
+        val stops = desk.stops.get
+        desk.agenda.abandoned(id)
+        val next = show(desk.agenda.step(200*ms))
+        desk.agenda.renewed()
+        (stops, next, show(desk.agenda.step(5000*ms)), desk.agenda.rested)
+
+      . assert(_ == (1, t"renew", t"idle", true))
+
+      test(m"a request waiting when an agenda comes to rest is answered, and it rests no longer"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 0L)
+        desk.agenda.request(one, t"q1", true, 0L)
+        desk.agenda.rest(0L)
+        val rested = desk.agenda.rested
+        val first = show(desk.agenda.step(0L))
+        desk.agenda.renewed()
+        (rested, first, show(desk.agenda.step(0L)), desk.agenda.rested)
+
+      . assert(_ == (true, t"renew", t"type One 2 Asked", false))
+
+      test(m"a source is not read again while an agenda rests, and is when it is stirred"):
+        val desk = typed()
+        desk.agenda.rest(0L)
+        desk.agenda.step(0L)
+        desk.agenda.renewed()
+        desk.agenda.reread(two)
+        val first = show(desk.agenda.step(1000*ms))
+        desk.agenda.change(one, 2, 2000*ms)
+        (first, show(desk.agenda.step(3000*ms)))
+
+      . assert(_ == (t"idle", t"reread Two"))
+
     suite(m"The typer's thread"):
       val one: Text = t"/example/One.scala"
       val ms: Long = 1000000L

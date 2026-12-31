@@ -72,8 +72,10 @@ object TypeLoop:
     def reread(file: Text): Boolean = false
 
     // Whether the driver has typed as much as one driver is to: every run leaves something
-    // behind in it, and another is then made in its place.
+    // behind in it, and another is then made in its place. And whether it has typed so much
+    // more than that as not to be kept for another run.
     def worn: Boolean = false
+    def threadbare: Boolean = worn
 
   // Told on the typer's thread, but for `stuck`, and so not to wait on anything.
   trait Listener:
@@ -183,7 +185,11 @@ final class TypeLoop
             case Ending.Finished(masked) =>
               val current = agenda.finish(id, masked, clock() - start)
               listener.reached(path, revision.version, current)
-              if typist.worn then agenda.renew(clock())
+
+              // A driver which is worn is made again when a document has been typed whole,
+              // which is at a pause in its writing: the next brief run would otherwise be
+              // the first of a new driver, and as slow as that is, between two keys.
+              if typist.threadbare || !masked && typist.worn then agenda.renew(clock())
 
   private def run(): Unit =
     var open = true

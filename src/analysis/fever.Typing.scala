@@ -589,6 +589,7 @@ extends TypeLoop.Typist:
   def weight: Long = spent.get
   def live: Boolean = session.get != null
   override def worn: Boolean = spent.get >= budget
+  override def threadbare: Boolean = spent.get >= budget + budget/4L
 
   // What the last finished run made of a document.
   def result(document: Text): Optional[Typed] = Optional(results.get(document))

@@ -142,6 +142,20 @@ def main(using Runtime): Unit =
 
       . assert(_ == (37, true))
 
+      test(m"and says what is amiss with it, each thing at its line and with its code"):
+        val script: Text = t"#!/usr/bin/env fever\nlanguage scala\n\ncolour blue\n##\n"
+
+        Script.own(t"/work/greet", script).let: own =>
+          ( own.faults.map(_.line), own.faults.map(_.gravity),
+            own.faults.map(_.code.lay(false)(_.starts(t"↯/f."))) )
+
+      . assert(_ == (List(4), List(pyrocosm.Gravity.Error), List(true)))
+
+      test(m"a header which can be read has nothing amiss"):
+        Script.own(t"/work/tools/greet", hello).let(_.faults)
+
+      . assert(_ == Nil)
+
       test(m"`resident` is a flag: its presence alone marks the script"):
         Script.parse(t"language scala\nresident\n##\n").header
 

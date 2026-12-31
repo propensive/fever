@@ -647,6 +647,76 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
       . assert(_ == (0, 0, 0, 0))
 
     suite(m"A document which says what it is compiled with"):
+      // What is amiss with a document's beginning is said by what reads it, and is shown
+      // with what the parser says: when the document is opened, when its beginning is mended
+      // by an edit which leaves the rest as it was, and when it is broken again.
+      val amiss: List[List[(Text, Optional[Int])]] = supervise:
+        val reads: (Text, Text) -> Optional[Counsellor.Own] = (path, text) =>
+          if !text.starts(t"#!") then Unset else
+            val faults: List[pyrocosm.Finding] =
+              if !text.contains(t"colour") then Nil
+              else List(pyrocosm.Finding(Gravity.Error, t"no such key", line = 2, code = t"x"))
+
+            Counsellor.Own(text.s.indexOf("##") + 2, Unset, Nil, faults)
+
+        val service: Counsellor =
+          Counsellor(t"1.2.3", List(t"fever", t"daemon"), options, own = reads)
+
+        val (near, far) = Liaison.pair()
+        val front: Front = Front(far)
+        val conversing = async(service.converse(near))
+        front.message()
+
+        // What is published of a version, which is heard before its level is.
+        def shown(version: Int): List[(Text, Optional[Int])] =
+          var slice: Optional[List[(Text, Optional[Int])]] = Unset
+          var hearing: Boolean = true
+
+          while hearing do
+            val parcel: Optional[Liaison.Parcel] = front.next()
+
+            parcel.let(_.message) match
+              case Counsel.Publish(_, _, Grade.Parse, `version`, _, _) =>
+                slice = parcel.let(_.payload).let(Counsels.findings(_)).lay(Nil): found =>
+                  found.findings.map: finding => (finding.message, finding.line)
+
+              case Counsel.Level(_, _, Grade.Parse, `version`) =>
+                hearing = false
+
+              case Unset =>
+                hearing = false
+
+              case _ =>
+                ()
+
+          slice.or(List((t"nothing published", Unset)))
+
+        val script: Text = t"#!x\ncolour\n##\nval a = 1\n"
+        front.say(Counsel.Opened(t"otter", path, t"scala", 1, Unset), Counsels.payload(script))
+        val opened = shown(1)
+        front.say(Counsel.Changed(t"otter", path, 2, List(pyrocosm.Edit(4, 10, t"flavor"))))
+        val mended = shown(2)
+        front.say(Counsel.Changed(t"otter", path, 3, List(pyrocosm.Edit(4, 10, t"colour"))))
+        val broken = shown(3)
+        front.close()
+        conversing.await()
+        List(opened, mended, broken)
+
+      test(m"what is amiss with a document's beginning is shown with what the parser says"):
+        amiss.stdlib.head
+
+      . assert(_ == List((t"no such key", 2)))
+
+      test(m"and is shown no longer when it is mended, though the rest is as it was"):
+        amiss.stdlib(1)
+
+      . assert(_ == Nil)
+
+      test(m"and is shown again when it is amiss again"):
+        amiss.stdlib(2)
+
+      . assert(_ == List((t"no such key", 2)))
+
       test(m"a veil makes spaces of a beginning, and leaves the ends of its lines"):
         Counsellor.veiled(t"#!x\nab\n##\nval a = 1\n", 9)
 

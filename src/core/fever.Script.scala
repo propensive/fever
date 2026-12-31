@@ -106,15 +106,42 @@ object Script:
 
   // What a script says of itself to the language server (the master design, §3.6): how much
   // of it is its header, and what the header says it is compiled with, if it can be read. A
-  // header which cannot be, as one is while it is being written, still veils what it is of.
+  // header which cannot be, as one is while it is being written, still veils what it is of,
+  // and what is amiss with it is said.
   def own(path: Text, text: Text): Optional[Counsellor.Own] = veil(text).let: veil =>
     val directory: Text =
       val last: Int = path.s.lastIndexOf('/')
       if last <= 0 then t"/" else path.s.substring(0, last).nn.tt
 
-    safely(parse(text)).lay(Counsellor.Own(veil, Unset, Nil)): parsed =>
-      val entries: List[Text] = Compile.entries(directory, parsed.header)
-      Counsellor.Own(veil, Compile.options(parsed.header), Compile.paths(entries))
+    recover:
+      case error: Script.Error =>
+        Counsellor.Own(veil, Unset, Nil, amiss(error))
+
+    . protect:
+        val parsed: Parsed = parse(text)
+        val entries: List[Text] = Compile.entries(directory, parsed.header)
+        Counsellor.Own(veil, Compile.options(parsed.header), Compile.paths(entries))
+
+  // What is amiss with a header, as the language server is to show it: each thing the schema
+  // has against it at its line of the script, as the command says them, with its code; and
+  // a header which cannot be read at all, at the script's first line.
+  private def amiss(error: Script.Error): List[pyrocosm.Finding] = error.reason match
+    case Error.Reason.Invalid(header, faults) =>
+      faults.map: fault =>
+        val column: Optional[Int] =
+          if fault.span.exists then fault.span.startColumn.let(_.n1) else Unset
+
+        pyrocosm.Finding
+          ( pyrocosm.Gravity.Error,
+            t"${fault.error.message.text} (at ${fault.pointer})",
+            line   = pyrocosm.Tels.line(header, fault).or(1),
+            column = column,
+            code   = bolt(fault).text )
+
+    case reason =>
+      List
+        ( pyrocosm.Finding
+            ( pyrocosm.Gravity.Error, error.message.text, line = 1, code = error.bolt.text ) )
 
   // A parsed script: its header, and the source body. The body keeps the file's line numbering:
   // the header's lines are replaced by blank ones, so that every position the compiler reports

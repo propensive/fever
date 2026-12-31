@@ -132,7 +132,8 @@ object EditorTests extends Suite(m"Fever language server tests") uses soundness.
       hover:   Optional[Optional[Lsp.Range]],
       defined: List[(Boolean, Lsp.Range)],
       lowered: Optional[List[Lsp.Range]],
-      lower:   Optional[Optional[Lsp.Range]] )
+      lower:   Optional[Optional[Lsp.Range]],
+      headed:  Optional[Lsp.Range] )
 
   def run(): Unit =
     suite(m"An editor, the front and Fever"):
@@ -279,8 +280,31 @@ object EditorTests extends Suite(m"Fever language server tests") uses soundness.
           val lower: Optional[Optional[Lsp.Range]] =
             connection.hover(script, Lsp.Position(5, 13)).let(_.range)
 
+          // A key its header may not have is written there: what is amiss with the header
+          // is shown at its line, among the faults of the source.
+          val key: Lsp.TextDocumentContentChangeEvent =
+            Lsp.TextDocumentContentChangeEvent(range(2, 19, 19), t"\ncolour blue")
+
+          connection.edit(script, 3, List(key))
+
+          val headed: Optional[Lsp.Range] =
+            var found: Optional[Lsp.Range] = Unset
+            var tries: Int = 0
+
+            while found.absent && tries < 4 do
+              shown.report(false).let: (reported, reports) =>
+                if reported == 3 then
+                  found = reports.map(_.range).stdlib.find(_.start.line == 3).getOrElse(Unset)
+
+              tries += 1
+
+            found
+
           connection.close(script)
-          val owned: Owned = Owned(titles, first, veils, faulty, named, found, lowered, lower)
+
+          val owned: Owned =
+            Owned(titles, first, veils, faulty, named, found, lowered, lower, headed)
+
           connection.shutdown()
           connection.exit()
           safely(attending.await(5.0*Second))
@@ -351,6 +375,11 @@ object EditorTests extends Suite(m"Fever language server tests") uses soundness.
         (seen.script.lowered, seen.script.lower)
 
       . assert(_ == (List(range(4, 18, 22)), range(5, 12, 18)))
+
+      test(m"what is amiss with a script's header is shown where it is written"):
+        seen.script.headed
+
+      . assert(_ == range(3, 0, 6))
 
       test(m"an editor which leaves closes its documents to Fever"):
         seen.left

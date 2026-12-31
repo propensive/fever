@@ -164,11 +164,16 @@ object Counsellor:
   // does in its header (the master design, §3.6): how much of its beginning is not Scala, and
   // the options and the classpath, if what says them can be read. Which documents these are,
   // and how they say it, is not the service's to know: it is told by what it is made with.
-  case class Own(veil: Int, options: Optional[List[Text]], classpath: List[Text])
+  // `faults` is what is amiss with what says them, to be shown with what the parser says.
+  case class Own
+    ( veil:      Int,
+      options:   Optional[List[Text]],
+      classpath: List[Text],
+      faults:    List[pyrocosm.Finding] = Nil )
 
   // The beginning of a document which is not Scala, as the editor has it: the parser and the
-  // typer have spaces for it.
-  private case class Self(header: Text)
+  // typer have spaces for it. And what is amiss with it.
+  private case class Self(header: Text, faults: List[pyrocosm.Finding] = Nil)
 
   // The name a document's source has for the compiler, which takes none that has not the
   // ending of a Scala source: and a script's file has often no ending at all.
@@ -296,9 +301,20 @@ extends LspService(t"fever", release):
   private object outlet extends Workspace.Outlet:
     def reached(document: Text, version: Int, count: Int, findings: Data): Unit =
       Optional(held.get(document)).let: subject =>
-        if count > 0 || !subject.clean then
-          publish(subject.session, subject.path, Grade.Parse, version, Unset, findings)
-          held.replace(document, subject, subject.copy(clean = count == 0))
+        // What is amiss with the beginning of a document which is not Scala is said with
+        // what the parser says of the rest, which is spaces to it: before it, as it is in
+        // the text.
+        val own: List[pyrocosm.Finding] = Optional(selves.get(document)).lay(Nil)(_.faults)
+        val total: Int = count + own.stdlib.length
+
+        if total > 0 || !subject.clean then
+          val said: Data =
+            if own.nil then findings else
+              pyrocosm.Counsels.findings(findings).lay(findings): slice =>
+                pyrocosm.Counsels.payload(pyrocosm.Findings(own + slice.findings))
+
+          publish(subject.session, subject.path, Grade.Parse, version, Unset, said)
+          held.replace(document, subject, subject.copy(clean = total == 0))
 
         level(subject.session, subject.path, Grade.Parse, version).unit
 
@@ -525,8 +541,8 @@ extends LspService(t"fever", release):
   private def veil(document: Text, text: Text, said: Optional[Own]): Int =
     val veil: Int = said.lay(0)(_.veil).min(text.length).max(0)
 
-    if veil > 0 then selves.put(document, Self(text.s.substring(0, veil).nn.tt))
-    else selves.remove(document)
+    if veil <= 0 then selves.remove(document) else
+      selves.put(document, Self(text.s.substring(0, veil).nn.tt, said.lay(Nil)(_.faults)))
 
     veil
 

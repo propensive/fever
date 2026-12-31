@@ -32,6 +32,8 @@
                                                                                                   */
 package fever
 
+import scala.collection.mutable.ArrayBuffer
+
 import soundness.*
 
 // A long trial of the rule that an edit which cannot change the tree is not parsed
@@ -390,6 +392,149 @@ def carrySoak(arguments: String*): Unit =
 
     out.println(s"$carried of $tried carried, and $chained one after another; $wrong wrong")
     if wrong > 0 then java.lang.System.exit(1)
+
+// A trial of what may be written within a mask (doc/lsp.md §4.4), on a source which is not
+// the suite's:
+//
+//     java -Xmx4g -cp out/fever/test/assembly.dest/out.jar fever.promptSoak \
+//         <options> <classpath> <rounds> <source> [<source>...]
+//
+// The first source is opened, and the rest are the module's. At each round the name after a
+// dot is taken away, somewhere a member of something is named within a body, which leaves a
+// text that does not parse; what may be written after the dot is asked for at once, as an
+// editor asks with the key, and then again of the same text, which is answered without a
+// run; and the name is put back. It says how long each took, and how many were answered
+// with the name which was taken away among what may be written.
+@main
+def promptSoak(arguments: String*): Unit =
+  val out = java.lang.System.out.nn
+  val stated: scala.List[String] = arguments.stdlib
+
+  if stated.length < 4 then
+    out.println("usage: fever.promptSoak <options> <classpath> <rounds> <source>...")
+    java.lang.System.exit(2)
+  else
+    val ms: Long = 1000000L
+    val rounds: Int = stated(2).toInt
+    val sources: scala.List[String] = stated.drop(3)
+    val file: String = sources.head
+    val classpath = List(t"-classpath", Soaking.read(stated(1)).trim.nn.tt)
+    val options = List.from(Soaking.words(Soaking.read(stated.head)).map(_.tt)) + classpath
+
+    val answers: java.util.concurrent.LinkedBlockingQueue[(Text, Optional[Data])] =
+      java.util.concurrent.LinkedBlockingQueue()
+
+    object outlet extends Workspace.Outlet:
+      def reached(document: Text, version: Int, count: Int, findings: Data): Unit = ()
+
+      def answered(request: Text, version: Int, payload: Data): Unit =
+        answers.put((request, payload))
+
+      def failed(request: Text, reason: Text, detail: Text): Unit =
+        answers.put((t"$reason: $detail", Unset))
+
+    val workspace: Workspace =
+      Workspace(t"soak", options, 32, outlet, List.from(sources.map(_.tt)), Agenda.Pace.usual)
+      . or(panic(m"the compiler refused the options"))
+
+    val text: String = Soaking.read(file)
+    var version: Int = 1
+
+    // What may be written at an offset of the text as it now is: how many candidates, whether
+    // `wanted` is one of them, and how long the answer took; or why there is none.
+    def prompted(id: String, offset: Int, wanted: String): (Int, Boolean, Long, Text) =
+      val start: Long = java.lang.System.nanoTime
+      val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(offset))
+
+      val refused: Optional[Text] =
+        workspace.ask(id.tt, file.tt, Workspace.completion, query, version)
+
+      val said: Optional[(Text, Optional[Data])] =
+        if refused.present then Unset
+        else Optional(answers.poll(120L, java.util.concurrent.TimeUnit.SECONDS))
+
+      val took: Long = java.lang.System.nanoTime - start
+      val reason: Text = said.lay(refused.or(t"nothing"))(_(0))
+
+      said.let(_(1)).let(pyrocosm.Counsels.candidates(_)).lay((0, false, took, reason)):
+        candidates =>
+          val labels: scala.List[String] = candidates.candidates.stdlib.map(_.label.s)
+          (labels.length, labels.contains(wanted), took, t"")
+
+    workspace.open(file.tt, text.tt, 1)
+    val opened = prompted("first", 0, "")
+    out.println(s"${text.length} characters; ${opened(2)/ms} ms to its first typing")
+
+    // Where a member is named after a dot, on a line which is within a body and has neither
+    // a string nor a comment: the offset after the dot, and the name.
+    val places: scala.List[(Int, String)] =
+      val found: ArrayBuffer[(Int, String)] = ArrayBuffer()
+      val pattern = java.util.regex.Pattern.compile("[a-z][A-Za-z0-9]*\\.([a-z][A-Za-z0-9]*)").nn
+      var start: Int = 0
+
+      while start < text.length do
+        val next: Int = text.indexOf('\n', start)
+        val end: Int = if next < 0 then text.length else next
+        val line: String = text.substring(start, end).nn
+        val plain: Boolean = !line.contains("\"") && !line.contains("//") && !line.contains("*")
+        val bodily: Boolean = line.startsWith("    ") && !line.trim.nn.startsWith("import")
+
+        if plain && bodily then
+          val matcher = pattern.matcher(line).nn
+          if matcher.find() then found += ((start + matcher.start(1), matcher.group(1).nn))
+
+        start = end + 1
+
+      found.toList
+
+    val stride: Int = (places.length/rounds.max(1)).max(1)
+    val chosen: scala.List[(Int, String)] = places.zipWithIndex.filter(_(1)%stride == 0).map(_(0))
+    val first: ArrayBuffer[Long] = ArrayBuffer()
+    val second: ArrayBuffer[Long] = ArrayBuffer()
+    var answered: Int = 0
+    var found: Int = 0
+    var empty: Int = 0
+    val refusals: ArrayBuffer[String] = ArrayBuffer()
+
+    chosen.take(rounds).foreach: (offset, name) =>
+      version += 1
+      workspace.change(file.tt, version, List(Edit(offset, offset + name.length, t"")))
+      val keyed = prompted(s"k$version", offset, name)
+      val again = prompted(s"a$version", offset, name)
+
+      if keyed(3) == t"" then
+        answered += 1
+        first += keyed(2)
+        second += again(2)
+        if keyed(1) then found += 1
+        if keyed(0) == 0 then empty += 1
+      else if refusals.length < 5 then
+        val line: Int = text.substring(0, offset).nn.count(_ == '\n') + 1
+        refusals += s"line $line, after the dot before `$name`: ${keyed(3).s}"
+
+      version += 1
+      workspace.change(file.tt, version, List(Edit(offset, offset, name.tt)))
+      while !workspace.idle do Thread.sleep(10L)
+
+    def at(times: ArrayBuffer[Long], part: Double): Long =
+      val sorted = times.sorted
+      if sorted.isEmpty then 0L else sorted(((sorted.length - 1)*part).toInt)/1000L
+
+    out.println:
+      s"${chosen.take(rounds).length} places: $answered answered, $found with the name which " +
+        s"was there, $empty with nothing"
+
+    out.println:
+      s"asked with the key: ${at(first, 0.5)} µs at the median, ${at(first, 0.9)} µs for nine " +
+        s"in ten, ${at(first, 1.0)} µs at the most"
+
+    out.println:
+      s"asked again: ${at(second, 0.5)} µs at the median, ${at(second, 0.9)} µs for nine in " +
+        s"ten, ${at(second, 1.0)} µs at the most"
+
+    refusals.foreach: refusal => out.println(s"    not answered: $refusal")
+    workspace.shut()
+    java.lang.System.exit(0)
 
 // A long trial of the typer's level (doc/lsp.md §3.2, §14), on a module which is not the
 // suite's: its sources are files, some of them are opened, and keys are typed into them one

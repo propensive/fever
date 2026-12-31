@@ -151,6 +151,16 @@ object Typing:
     val shape: Atomic[Optional[Shape]] = Atomic(Unset)
     val bodies: ArrayBuffer[(Int, Int)] = ArrayBuffer()
     val spared: ArrayBuffer[Spared] = ArrayBuffer()
+    val reached: ArrayBuffer[(Masks.Mask, Masks.Mask)] = ArrayBuffer()
+
+  // What stands for a mask, and the extent of the text it stands for: the mask's own, or
+  // that of an expression about it, where nothing can stand for the mask alone.
+  private case class Stood(tree: untpd.Tree, extent: Extent)
+
+  // The type which is carried for a mask, and what it is the type of: an extent of the text
+  // as it is, and of the reference's. The whole body of a definition whose type is declared
+  // needs none.
+  private case class Carried(tpe: Optional[Types.Type], extent: Extent, was: Extent)
 
   // Every driver which has been made, and every one of them the collector has taken back
   // (doc/lsp.md §14.5). They differ by the drivers there are; and by any which was let go and
@@ -352,39 +362,117 @@ object Typing:
   private def ascribed(span: Spans.Span, tpe: Types.Type)(using Contexts.Context): untpd.Tree =
     untpd.Typed(undefined(span), untpd.TypedSplice(tpd.TypeTree(tpe).withSpan(span))).withSpan(span)
 
-  // The type of what a mask stands in for, in the reference: that of the widest expression
-  // which is exactly the extent the mask is of, if it is one a mask may have.
-  private def carried(reference: Reference, mask: Masks.Mask)(using Contexts.Context)
-  :   Optional[Types.Type] =
+  // The type of what a mask stands in for, in the reference, and what it is the type of:
+  // the expression the mask is of, or, where that has no type which can be carried, the
+  // nearest expression about it which has (doc/lsp.md §4.1). A method which is not yet
+  // applied has none, and its application has; a value of something local has its own type
+  // only where it is, and is carried by the type it is declared with; and nothing within a
+  // call which was inlined stands for anything, since what the call is given may be read
+  // as it is written, so that the mask goes out to the whole call. It goes no further than
+  // the member it is in, nor about another mask; and only to an expression the text as it
+  // now is has too, which `fits` says of an extent of it.
+  private def carried
+    ( reference: Reference,
+      mask:      Masks.Mask,
+      others:    List[Masks.Mask],
+      fits:      Extent => Boolean )
+    ( using Contexts.Context )
+  :   Optional[Carried] =
 
     val span = Spans.Span(mask.was.start, mask.was.end)
     val path = interactive.Interactive.pathTo(reference.tree, span)
+    val source = reference.tree.source
+    val shift: Int = mask.extent.start - mask.was.start
+    val grown: Int = mask.extent.length - mask.was.length
 
-    val inlined = path.exists:
+    def called(tree: tpd.Tree): Boolean = tree match
       case tree: tpd.Inlined => !tree.call.isEmpty
       case _                 => false
 
-    val exact = path.filter: tree =>
-      tree.isTerm && tree.span.exists && tree.span.start == span.start && tree.span.end == span.end
+    // A function which has no name is no member: a mask may go out about one.
+    val member: scala.List[tpd.Tree] = path.takeWhile:
+      case tree: tpd.DefDef  => tree.symbol.isAnonymousFunction
+      case _: tpd.TypeDef    => false
+      case _: tpd.Template   => false
+      case _: tpd.PackageDef => false
+      case _                 => true
 
-    if inlined || exact.isEmpty then Unset else
-      val found: Types.Type = exact.last.tpe
-      val wide: Types.Type = found.widenTermRefExpr
+    val about: scala.List[tpd.Tree] =
+      Optional(path.findLast(called(_)).orNull).lay(member): call => member.dropWhile(_ ne call)
 
-      val chosen: Optional[Types.Type] =
-        if !found.widen.isValueType then Unset else if found.isStable then found else wide
+    def clear(tree: tpd.Tree): Boolean = others.stdlib.forall: other =>
+      other == mask || other.was.end < tree.span.start || other.was.start > tree.span.end
 
-      chosen.let: tpe => if tpe.isValueType && portable(tpe) then tpe else Unset
+    def typed(tree: tpd.Tree): Optional[Types.Type] =
+      val found: Types.Type = tree.tpe
+
+      if !found.widen.isValueType then Unset
+      else if found.isStable && portable(found) then found
+      else
+        val wide: Types.Type = found.widenTermRefExpr
+        if wide.isValueType && portable(wide) then wide else Unset
+
+    // Whether a tree is the whole body of a definition whose type is declared, and which
+    // is not inline: `???` stands for such a one, whatever its type names.
+    def declared(tree: tpd.Tree): Boolean = path.dropWhile(_ ne tree).drop(1).headOption.exists:
+      case parent: tpd.ValOrDefDef =>
+        val written: Boolean = parent.tpt match
+          case _: tpd.InferredTypeTree => false
+          case _                       => true
+
+        written && (parent.rhs eq tree) && !parent.symbol.is(Flags.Inline)
+
+      case _ =>
+        false
+
+    def candidate(tree: tpd.Tree): Optional[Carried] =
+      val named: Boolean = tree match
+        case _: tpd.NamedArg => true
+        case _               => false
+
+      val whole: Boolean =
+        tree.isTerm && !named && tree.span.exists && (tree.source eq source) &&
+          tree.span.start <= span.start && tree.span.end >= span.end
+
+      if !whole || !clear(tree) then Unset else
+        val extent: Extent = Extent(tree.span.start + shift, tree.span.end + shift + grown)
+
+        val was: Extent = Extent(tree.span.start, tree.span.end)
+
+        if extent != mask.extent && !fits(extent) then Unset
+        else if declared(tree) then Carried(Unset, extent, was)
+        else typed(tree).let(Carried(_, extent, was))
+
+    about.view.map(candidate(_)).find(_.present).getOrElse(Unset)
+
+  // Whether a tree has an expression of exactly an extent.
+  private def spanned(tree: untpd.Tree, extent: Extent)(using Contexts.Context): Boolean =
+    val found: Atomic.Int = Atomic(0)
+
+    object finder extends untpd.UntypedTreeTraverser:
+      def traverse(tree: untpd.Tree)(using Contexts.Context): Unit =
+        if found() == 0 then
+          val exact: Boolean =
+            tree.span.exists && tree.span.start == extent.start && tree.span.end == extent.end
+
+          val outside: Boolean =
+            tree.span.exists && (tree.span.end < extent.start || tree.span.start > extent.end)
+
+          if exact && tree.isTerm then found() = 1 else if !outside then traverseChildren(tree)
+
+    finder.traverse(tree)
+    found() != 0
 
   // The tree of a filled text with each placeholder replaced by what stands for its mask; or
   // nothing, if one of them cannot be stood for. `body` is what stands for the whole body of
   // a definition whose type is declared, which needs no type of its own, and `expression`
-  // for anything else, if something can.
+  // for anything else, if something can: which may stand for an expression about the
+  // placeholder, and is then put in place of the outermost expression of that extent.
   private def stand
     ( tree:       untpd.Tree,
       masks:      List[Masks.Mask],
       body:       Masks.Mask => untpd.Tree,
-      expression: Masks.Mask => Optional[untpd.Tree] )
+      expression: Masks.Mask => Optional[Stood] )
     ( using Contexts.Context )
   :   Optional[untpd.Tree] =
 
@@ -392,6 +480,7 @@ object Typing:
     masks.each: mask => if mask.named then named(mask.extent.start) = mask
     val found: Atomic.Int = Atomic(0)
     val missing: Atomic.Int = Atomic(0)
+    val wide: HashMap[(Int, Int), untpd.Tree] = HashMap()
 
     def placeholder(tree: untpd.Tree): Optional[Masks.Mask] = tree match
       case tree: untpd.Ident if tree.span.exists && tree.span.end == tree.span.start + 1 =>
@@ -411,9 +500,13 @@ object Typing:
       private def other(tree: untpd.Tree)(using Contexts.Context): untpd.Tree =
         placeholder(tree).lay(super.transform(tree)): mask =>
           found() = found() + 1
-          val stood: Optional[untpd.Tree] = if depth() > 0 then Unset else expression(mask)
+          val stood: Optional[Stood] = if depth() > 0 then Unset else expression(mask)
           if stood.absent then missing() = 1
-          stood.or(tree)
+
+          stood.lay(tree): stood =>
+            if stood.extent == mask.extent then stood.tree else
+              wide((stood.extent.start, stood.extent.end)) = stood.tree
+              tree
 
       override def transform(tree: untpd.Tree)(using Contexts.Context): untpd.Tree = tree match
         case tree: untpd.ValOrDefDef if tree.mods.is(Flags.Inline) =>
@@ -429,8 +522,21 @@ object Typing:
         case _ =>
           other(tree)
 
+    object widener extends untpd.UntypedTreeMap:
+      override def transform(tree: untpd.Tree)(using Contexts.Context): untpd.Tree =
+        val standing: Optional[untpd.Tree] =
+          if !tree.span.exists || !tree.isTerm then Unset
+          else Optional(wide.remove((tree.span.start, tree.span.end)).orNull)
+
+        standing.or(super.transform(tree))
+
     val mapped = mapper.transform(tree)
-    if missing() != 0 || found() != named.size then Unset else mapped
+
+    if missing() != 0 || found() != named.size then Unset
+    else if wide.isEmpty then mapped
+    else
+      val widened = widener.transform(mapped)
+      if wide.isEmpty then widened else Unset
 
   // The tree with `???` for the body of each definition whose body is one of `those`, which
   // are bodies no other source can see into, as `shape` has them. Nothing within a
@@ -531,11 +637,17 @@ object Typing:
     ( text:   Text,
       masks:  List[Masks.Mask],
       basis:  Optional[Text],
-      source: Optional[Text]     = Unset,
-      brief:  Boolean            = false,
-      spared: scala.List[Spared] = scala.Nil ):
+      source:  Optional[Text]                         = Unset,
+      brief:   Boolean                                = false,
+      spared:  scala.List[Spared]                     = scala.Nil,
+      reached: scala.List[(Masks.Mask, Masks.Mask)] = scala.Nil ):
 
     def written: Text = source.or(text)
+
+    // The masks as the typed tree has them: each where what stands for it is, which is
+    // about the mask where nothing could stand for the mask alone.
+    def standing: List[Masks.Mask] = masks.map: mask =>
+      reached.findLast(_(0) == mask).map(_(1)).getOrElse(mask)
 
   // Whether a draft can be typed: it can; it could, if its reference were typed in this
   // driver; or it cannot, and why.
@@ -552,7 +664,7 @@ final class Typing
   ( options: List[Text], sources: List[Text], host: Typing.Host, budget: Long = Typing.budget )
 extends TypeLoop.Typist:
 
-  import Typing.{Cut, Draft, Ground, Mending, Note, Reference, Shape, Spared, Typed, Verdict}
+  import Typing.{Cut, Draft, Ground, Mending, Note, Reference, Shape, Spared, Stood, Typed, Verdict}
 
   private val session: juca.AtomicReference[Interactive] = juca.AtomicReference()
   private val generation: juca.AtomicLong = juca.AtomicLong()
@@ -755,9 +867,11 @@ extends TypeLoop.Typist:
     else
       val wanted: ArrayBuffer[Masks.Mask] = ArrayBuffer()
 
-      def want(mask: Masks.Mask): untpd.Tree =
+      def want(mask: Masks.Mask): Optional[Stood] =
         wanted += mask
-        untpd.EmptyTree
+        Stood(untpd.EmptyTree, mask.extent)
+
+      def fits(extent: Extent): Boolean = Typing.spanned(parsed.tree, extent)(using parsed.context)
 
       val stood: Optional[untpd.Tree] =
         try
@@ -770,7 +884,8 @@ extends TypeLoop.Typist:
       else
         reference(file, draft).lay(Verdict.Wanting): reference =>
           val carried: Boolean = driver.ask: session =>
-            wanted.forall(Typing.carried(reference, _)(using session.context).present)
+            wanted.forall: mask =>
+              Typing.carried(reference, mask, draft.masks, fits(_))(using session.context).present
 
           // A reference some of whose bodies were spared has not what was in them: it is
           // typed whole, and asked again.
@@ -798,8 +913,20 @@ extends TypeLoop.Typist:
     val replace: (untpd.Tree, Contexts.Context) => untpd.Tree = (tree, context) =>
       given Contexts.Context = context
 
-      def expression(mask: Masks.Mask): Optional[untpd.Tree] =
-        carrying.let(Typing.carried(_, mask)).let(Typing.ascribed(Typing.span(mask), _))
+      def expression(mask: Masks.Mask): Optional[Stood] =
+        carrying.let(Typing.carried(_, mask, draft.masks, Typing.spanned(tree, _))).let: carried =>
+          val span: Spans.Span = Spans.Span(carried.extent.start, carried.extent.end)
+
+          if carried.extent != mask.extent then
+            val about: Masks.Mask =
+              Masks.Mask(carried.extent, Masks.Form.Expression, carried.was, true)
+
+            note.reached += ((mask, about))
+
+          val standing: untpd.Tree =
+            carried.tpe.lay(Typing.undefined(span))(Typing.ascribed(span, _))
+
+          Stood(standing, carried.extent)
 
       val replaced: Optional[untpd.Tree] =
         if draft.masks.nil then tree else
@@ -877,7 +1004,7 @@ extends TypeLoop.Typist:
         if note.shape().absent then marred += file else
           val spared: scala.List[Spared] = note.spared.toList
           marred -= file
-          settled(file) = draft.copy(spared = spared)
+          settled(file) = draft.copy(spared = spared, reached = note.reached.toList)
 
           note.shape().let: shape =>
             // What the other sources were typed against is no longer so, if this one shows
@@ -1191,12 +1318,13 @@ extends TypeLoop.Typist:
         draft.written == revision.text &&
           Optional(results.get(document)).lay(false)(_.version == revision.version)
 
-      val masks: List[(Int, Int)] = draft.masks.map: mask => (mask.extent.start, mask.extent.end)
+      val standing: List[Masks.Mask] = draft.standing
+      val masks: List[(Int, Int)] = standing.map: mask => (mask.extent.start, mask.extent.end)
 
       def about(mask: Masks.Mask): Boolean =
         mask.extent.start <= offset && offset <= mask.extent.end
 
-      val mask: Optional[Masks.Mask] = Optional(draft.masks.stdlib.find(about(_)).orNull)
+      val mask: Optional[Masks.Mask] = Optional(standing.stdlib.find(about(_)).orNull)
 
       val masked: Boolean = mask.present
 

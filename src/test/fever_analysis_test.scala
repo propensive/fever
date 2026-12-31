@@ -3012,7 +3012,8 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       val library: Text =
         t"package p\n\nobject B:\n  def twice(n: Int): Int = n*2\n" +
-          t"  def twice(n: String): String = n + n\n  class Box[T](val item: T)\n"
+          t"  def twice(n: String): String = n + n\n  class Box[T](val item: T)\n" +
+          t"  transparent inline def both(inline n: Int): Int = n + n\n"
 
       val text: Text =
         t"package p\n\nobject A:\n  val one: Int = 1\n  def other: Int = B.twice(one)\n" +
@@ -3659,6 +3660,60 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
         shown.filter(_.s.endsWith(" keyword"))
 
       . assert(_ == List(t"val keyword", t"var keyword"))
+
+      // Where nothing can stand for a mask alone, it goes out to the nearest expression
+      // about it for which something can.
+      val reaching: Text =
+        t"package p\n\nobject Y:\n  def run(count: Int): Int =\n" +
+          t"    val items = scala.List(count)\n    val copy = items\n" +
+          t"    val twice = B.twice(count)\n    val both = B.both(count)\n" +
+          t"    twice + both + copy.size\n"
+
+      def reached(id: Text, version: Int, before: Text, from: Text, to: Text, after: Text)
+      :   (Text, List[Text]) =
+
+        val next: Text = reaching.s.replace(from.s, to.s).nn.tt
+        val offset: Int = next.s.indexOf(after.s) + after.length
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(offset))
+        workspace.change(file(t"Y"), version, List(Edit(0, before.length, next)))
+        workspace.ask(id, file(t"Y"), Workspace.completion, query, version)
+
+        val said: Said =
+          Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+          . or((t"nothing answered", 0, Unset))
+
+        val shown: List[Text] =
+          said(2).let(pyrocosm.Counsels.candidates(_)).lay(List(said(0))): said =>
+            said.candidates.map: candidate =>
+              t"${candidate.label} ${pyrocosm.Counsels.word(candidate.sort)}"
+
+        (next, shown)
+
+      test(m"a value of something local is stood for by the type it is declared with"):
+        workspace.open(file(t"Y"), reaching, 1, group = t"otter")
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(reaching.length - 1))
+        workspace.ask(t"y0", file(t"Y"), Workspace.completion, query, 1)
+        outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS)
+        val dotted: Text = t"copy = items."
+        val (next, shown) = reached(t"y1", 2, reaching, t"copy = items", dotted, t"items.")
+        (shown.has(t"map def"), shown.has(t"size def"))
+
+      . assert(_ == (true, true))
+
+      test(m"a method which is not yet applied, by its application"):
+        val before: Text = reaching.s.replace("copy = items", "copy = items.").nn.tt
+        val (next, shown) = reached(t"y2", 3, before, t"B.twice(count)", t"B.(count)", t"= B.")
+        (shown.has(t"twice def"), shown.has(t"Box class"))
+
+      . assert(_ == (true, true))
+
+      test(m"and what a call which is inlined is given, by the whole call"):
+        val before: Text = reaching.s.replace("B.twice(count)", "B.(count)").nn.tt
+        val dotted: Text = t"B.both(count.)"
+        val (next, shown) = reached(t"y3", 4, before, t"B.both(count)", dotted, t"(count.")
+        (shown.has(t"toDouble def"), shown.has(t"twice def"))
+
+      . assert(_ == (true, false))
 
       val imports: Text =
         t"package p\n\nimport B.{Box, twice}\n" +

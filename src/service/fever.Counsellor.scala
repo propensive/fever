@@ -335,6 +335,10 @@ extends LspService(t"fever", release):
 
           reopen(session, path).unit
 
+  override def saved(session: Text, path: Text, version: Int, digest: Text): Unit =
+    val document: Text = name(session, path)
+    Optional(held.get(document)).let: subject => home(subject).let(_.save(document, version))
+
   override def closed(session: Text, path: Text): Unit =
     val document: Text = name(session, path)
     places.remove(document)

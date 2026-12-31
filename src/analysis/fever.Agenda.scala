@@ -52,7 +52,8 @@ import soundness.*
 //  4. In the background, the most recently used first: a document which has not been typed,
 //     and one which is stale, since something it refers to has changed. None is begun until
 //     no document has changed for the pause.
-//  5. Last, on a longer pause: a document which was typed with masks is typed whole.
+//  5. Last, on a longer pause: a document which was typed with masks is typed whole. One
+//     which has been saved as it is, is typed whole with no pause.
 //
 // A run is abandoned when its text is replaced or its document closed, since it is then of a
 // text nobody wants, and for nothing else. No run is abandoned for another document's sake,
@@ -150,7 +151,8 @@ object Agenda:
       thrown:  Optional[Int],
       fresh:   List[Text],
       settled: List[Text],
-      used:    Long ):
+      used:    Long,
+      saved:   Optional[Int] = Unset ):
 
     def current: Boolean = typed.lay(false)(_ == version) && !stale
     def broken: Boolean = failed.lay(false)(_ == version)
@@ -170,9 +172,12 @@ object Agenda:
     // Whether it has never been typed, or is stale: the background's.
     def behind: Boolean = !broken && !edited && (typed.absent || stale)
 
-    // Whether it is to be typed whole, and when.
+    // Whether it is to be typed whole, and when: on the longer pause, or with no pause if
+    // this text of it has been saved, since it is what is about to be compiled.
     def partial: Boolean = !broken && current && masked && whole.lay(true)(_ != version)
-    def wholly(pace: Pace): Long = changed + pace.longer
+
+    def wholly(pace: Pace): Long =
+      if saved.lay(false)(_ == version) then changed else changed + pace.longer
 
 final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
   import Agenda.{Cause, Entry, Running, Turn, Watch}
@@ -231,6 +236,13 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
       stirring() = now
       put(path, entry.copy(version = version, changed = now, used = tick()))
       true
+
+  // The document is saved, as this version: if it is typed with masks, it is typed whole
+  // without waiting for the longer pause (§4.6).
+  def save(path: Text, version: Int): Unit = lock:
+    entry(path).let: entry =>
+      put(path, entry.copy(saved = version))
+      stirred.broadcast()
 
   // The document is closed: a run of it is abandoned, and the requests which were waiting on
   // it are returned, to be told that they will not be answered.

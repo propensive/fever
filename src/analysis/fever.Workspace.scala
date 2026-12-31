@@ -442,6 +442,10 @@ final class Workspace private
     if changed then agenda.let(_.change(document, version, now).unit)
     changed
 
+  // A document is saved, as this version of its text: what was typed of it with masks is
+  // typed whole, since the saved text is what is about to be compiled (§4.6).
+  def save(document: Text, version: Int): Unit = agenda.let(_.save(document, version))
+
   // A document is closed: what was waiting on it is told that it will not be answered; and
   // its source, which the typer had as a buffer, is to be read again as the file it is.
   def close(document: Text): Unit =

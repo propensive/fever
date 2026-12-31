@@ -1552,6 +1552,17 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == List(t"wait 2000", t"type One 1 Whole"))
 
+      test(m"and with no pause when it is saved as it is, but not when an older text was"):
+        val desk = Desk()
+        desk.agenda.open(one, 2, 0L)
+        desk.run(one, 2, masked = true)
+        desk.agenda.save(one, 1)
+        val older = show(desk.agenda.step(0L))
+        desk.agenda.save(one, 2)
+        List(older, show(desk.agenda.step(0L)))
+
+      . assert(_ == List(t"wait 2000", t"type One 2 Whole"))
+
       test(m"and not again at the same version"):
         val desk = Desk()
         desk.agenda.open(one, 1, 0L)

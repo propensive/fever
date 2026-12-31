@@ -258,6 +258,11 @@ final class Workspace private
     def failed(document: Text, request: Text, reason: Text): Unit =
       if pending.remove(request) != null then outlet.failed(request, Workspace.crashed, reason)
 
+    // A text which cannot be typed is no fault of the typer's: what is asked of it is not
+    // to be had until the text is mended.
+    override def refused(document: Text, request: Text, reason: Text): Unit =
+      if pending.remove(request) != null then outlet.failed(request, Workspace.unavailable, reason)
+
     // A run which does not return has the driver and its thread with it: both are let go,
     // and others made, which begin with nothing typed.
     def stuck(): Unit =

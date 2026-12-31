@@ -1767,6 +1767,7 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
             events.put(t"run ${revision.version} on $thread")
 
             if revision.text.contains(t"throw") then throw RuntimeException("thrown")
+            else if revision.text.contains(t"skip") then TypeLoop.Ending.Skipped(t"it is not typed")
             else if revision.text.contains(t"stuck") then
               released.await()
               TypeLoop.Ending.Cancelled
@@ -1790,6 +1791,9 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
             val place: Int = reason.s.indexOf(" [")
             val said: String = if place < 0 then reason.s else reason.s.substring(0, place).nn
             events.put(t"failed $request $said")
+
+          override def refused(path: Text, request: Text, reason: Text): Unit =
+            events.put(t"refused $request $reason")
 
           def stuck(): Unit = events.put(t"stuck")
 
@@ -1869,6 +1873,18 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
         events.filter(_ != t"run 1 on typer")
 
       . assert(_ == List(t"renew", t"failed q1 java.lang.RuntimeException: thrown", t"renew"))
+
+      test(m"a text which cannot be typed refuses what waited for it, and what asks after"):
+        val rig = Rig()
+        rig.texts.put(one, Revision(t"object One // skip\n", 1))
+        rig.agenda.open(one, 1, rig.now)
+        rig.agenda.request(one, t"q1", true, rig.now)
+        val events = List(rig.next(), rig.next())
+        val later: Boolean = rig.agenda.request(one, t"q2", true, rig.now)
+        rig.close()
+        (events, later)
+
+      . assert(_ == (List(t"run 1 on typer", t"refused q1 it is not typed"), false))
 
       test(m"a run which does not come back when it is stopped is said to be stuck"):
         val rig = Rig()

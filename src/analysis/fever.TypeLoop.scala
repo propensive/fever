@@ -84,8 +84,11 @@ object TypeLoop:
     // A request is to be answered from the last run of its document, which was of `version`.
     def answer(path: Text, version: Int, request: Text): Unit
 
-    // A request cannot be answered.
+    // A request cannot be answered: the run it waited for threw.
     def failed(path: Text, request: Text, reason: Text): Unit
+
+    // A request will not be answered: the text it is about is one which cannot be typed.
+    def refused(path: Text, request: Text, reason: Text): Unit = failed(path, request, reason)
 
     // A version of a document was not typed, and will not be: its text is one which cannot
     // be typed, or the run of it threw (`crashed`), and the driver is to be made again.
@@ -158,7 +161,7 @@ final class TypeLoop
               agenda.renew(clock())
 
             case Ending.Skipped(reason) =>
-              agenda.skip(id).each(listener.failed(path, _, reason))
+              agenda.skip(id).each(listener.refused(path, _, reason))
               listener.unreached(path, revision.version, reason, false)
 
             case Ending.Failed(reason) =>

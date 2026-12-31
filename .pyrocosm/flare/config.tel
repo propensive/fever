@@ -19,8 +19,9 @@ profile default
   source src/**/*.scala
 
   # The `-language` features the build compiles with, so flare parses the sources exactly as the
-  # build does. Kept in step with `settings.scalaOptions` in build.mill — without capture and
-  # separation checking, which build.mill explains.
+  # build does. Kept in step with `settings.scalaOptions` in build.mill, capture and separation
+  # checking among them: a pure function type (`() -> Long`) and a capture set (`T^`) are
+  # syntax only with those.
   language implicitConversions
   language experimental.modularity
   language experimental.dependent
@@ -29,6 +30,8 @@ profile default
   language experimental.saferExceptions
   language experimental.subCases
   language experimental.multiSpreads
+  language experimental.captureChecking
+  language experimental.separationChecking
 
   # The build enables the relaxed lambda syntax (`f: x => …` on one line) with `-preview`, but
   # flare cannot yet be given `-preview`, so it parses with the language feature that preceded it.

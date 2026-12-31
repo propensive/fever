@@ -1,0 +1,368 @@
+                                                                                                  /*
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃                                                                                                  ┃
+┃                                 ╭───╮╭───╮                                                       ┃
+┃                                 │   ││   │                                                       ┃
+┃                                 │   │╰───╯                                                       ┃
+┃                                 │   │╭───╮╭───╮╌────╮╭─────────╮                                 ┃
+┃                                 │   ││   ││   ╭──╮  ││   ╭─╮   │                                 ┃
+┃                                 │   ││   ││   │  ╰──╯│   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   ╰─╯   │                                 ┃
+┃                                 ╰───╯╰───╯╰───╯      ╰─────╌╰──╯                                 ┃
+┃                                                                                                  ┃
+┃    LIRA, version 0.1.0.                                                                          ┃
+┃    © Copyright 2026 Jon Pretty, Propensive OÜ.                                                   ┃
+┃                                                                                                  ┃
+┃    The primary distribution site is:                                                             ┃
+┃                                                                                                  ┃
+┃        https://lira.nexus/                                                                       ┃
+┃                                                                                                  ┃
+┃    Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file     ┃
+┃    except in compliance with the License. You may obtain a copy of the License at                ┃
+┃                                                                                                  ┃
+┃        https://www.apache.org/licenses/LICENSE-2.0                                               ┃
+┃                                                                                                  ┃
+┃    Unless required by applicable law or agreed to in writing,  software distributed under the    ┃
+┃    License is distributed on an "AS IS" BASIS,  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,    ┃
+┃    either express or implied. See the License for the specific language governing permissions    ┃
+┃    and limitations under the License.                                                            ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                                                                                                  */
+package fever
+
+import java.util.concurrent as juc
+import java.util.concurrent.atomic as juca
+
+import soundness.*
+
+import pyrocosm.{Counsel, Grade, Interest, LspService}
+
+// Fever's part in the language server (doc/lsp.md §2), as a service of its daemon: it hears
+// the front, in the machine's hub, over the channel of the master design's §3.4, and has the
+// analysis answer. It knows Pyrocosm and nothing of the compiler. Of a document's events it
+// records, and of a request it asks the workspace, which answers on its parser's thread: no
+// thread of the channel's waits on a parse.
+//
+// So far it answers what a parse answers (the master design, §4.7), and publishes the parser's
+// diagnostics and the typer's. A document is first of the workspace whose options the service
+// is given, which parses and types nothing; when its configuration is heard, which is Fury's
+// to say (the master design, §3.6), it is of the workspace of that configuration, which types
+// it once the configuration is ready. Documents of one configuration share a workspace, and a
+// workspace with no document is shut.
+//
+// What it holds is bounded (doc/lsp.md §14.2): a document for as long as an editor has it
+// open, and a request until it is answered, refused or withdrawn; and all of it goes with the
+// link, since the front which regains a tool tells it of every document again.
+object Counsellor:
+  // The kind of document Fever is the primary for.
+  val scala: Text = t"scala"
+
+  // What a publisher of diagnostics registers for.
+  val diagnostics: Text = t"textDocument/publishDiagnostics"
+
+  // The longest a parse-level request is expected to take, in milliseconds; and how many
+  // documents' parses a workspace holds at once. Both are first figures.
+  val budget: Int = 50
+  val capacity: Int = 32
+
+  // How long a configuration's workspace is kept once no document is of it, in
+  // milliseconds, and how many such are kept at once (doc/lsp.md §6): a file which is closed
+  // and opened again, as files are, then finds its module's driver as it left it, which is
+  // some seconds of typing spared. Both are first figures.
+  val linger: Long = 300000L
+  val spare: Int = 2
+
+  // A document an editor has open: whose it is; whether the last slice of the parser's
+  // diagnostics published for it had nothing in it, and the last of the typer's; and the
+  // workspace it is of, if that is one of a configuration.
+  private case class Held
+    ( session: Text, path: Text, clean: Boolean, sound: Boolean, home: Optional[Text] )
+
+class Counsellor
+  ( release:  Text,
+    command:  List[Text],
+    options:  List[Text],
+    capacity: Int  = Counsellor.capacity,
+    linger:   Long = Counsellor.linger )
+extends LspService(t"fever", release):
+
+  import Counsellor.Held
+
+  def launcher: List[Text] = command
+
+  def interests: List[Interest] =
+    val asked: List[Interest] =
+      Workspace.methods.map: method =>
+        Interest(method, t"primary", List(Counsellor.scala), Nil, false, Counsellor.budget)
+
+    val published: Interest =
+      Interest(Counsellor.diagnostics, t"publisher", List(Counsellor.scala), Nil, false, 0)
+
+    asked + List(published)
+
+  private val held: juc.ConcurrentHashMap[Text, Held] = juc.ConcurrentHashMap()
+  private val asked: juc.ConcurrentHashMap[Text, LspService.Request] = juc.ConcurrentHashMap()
+
+  // The workspace, which is made when the first document is opened, so that a daemon no
+  // editor has reached has no parser; and is absent again once the link is lost.
+  private val current: juca.AtomicReference[Workspace] = juca.AtomicReference()
+  private def workspace: Optional[Workspace] = Optional(current.get)
+
+  // The workspaces of the configurations which have been heard, each by its stamp, and by
+  // whether it was ready: one which was not has no typer.
+  private val homes: juc.ConcurrentHashMap[Text, Workspace] = juc.ConcurrentHashMap()
+
+  // The configuration each open document was last of, which outlasts its being let go for a
+  // text which had parted from the editor's, and goes when it is closed.
+  private val places: juc.ConcurrentHashMap[Text, Text] = juc.ConcurrentHashMap()
+
+  // The configurations whose workspaces no document is of, and when each came to be so.
+  private val vacated: juc.ConcurrentHashMap[Text, juca.AtomicLong] = juc.ConcurrentHashMap()
+  private val sweeping: juca.AtomicBoolean = juca.AtomicBoolean()
+
+  private val making: Mutex = Mutex()
+
+  // The workspace a document is of.
+  private def home(subject: Held): Optional[Workspace] =
+    subject.home.lay(workspace): key => Optional(homes.get(key))
+
+  // A document is a path within a session: two editors may have one file open, as two texts.
+  private def name(session: Text, path: Text): Text = t"$session $path"
+
+  // What the workspace says, on its parser's thread. A slice is sent on as the bytes the
+  // analysis wrote, unread; one with nothing in it is not published after another with
+  // nothing in it, since the front has the first, and moves it. The level is said each time,
+  // since it is what the front asks by.
+  private object outlet extends Workspace.Outlet:
+    def reached(document: Text, version: Int, count: Int, findings: Data): Unit =
+      Optional(held.get(document)).let: subject =>
+        if count > 0 || !subject.clean then
+          publish(subject.session, subject.path, Grade.Parse, version, Unset, findings)
+          held.replace(document, subject, subject.copy(clean = count == 0))
+
+        level(subject.session, subject.path, Grade.Parse, version).unit
+
+    override def typed(document: Text, version: Int, count: Int, findings: Data): Unit =
+      Optional(held.get(document)).let: subject =>
+        if count > 0 || !subject.sound then
+          publish(subject.session, subject.path, Grade.Typer, version, Unset, findings)
+          held.replace(document, subject, subject.copy(sound = count == 0))
+
+        level(subject.session, subject.path, Grade.Typer, version).unit
+
+    // A text the compiler threw on is something to be told of; one which does not parse is
+    // not, since the parser's slice says so already.
+    override def untyped(document: Text, version: Int, reason: Text, crashed: Boolean): Unit =
+      if crashed then Optional(held.get(document)).let: subject =>
+        val said: Text =
+          t"fever: the compiler threw on version ${version.toString.tt} of ${subject.path}: "
+
+        notice(t"error", said + reason).unit
+
+    def answered(request: Text, version: Int, payload: Data): Unit =
+      Optional(asked.remove(request)).let(_.answer(payload, version, Unset).unit)
+
+    override def answered(request: Text, version: Int, payload: Data, bulk: Optional[Data]): Unit =
+      Optional(asked.remove(request)).let(_.answer(payload, version, Unset, bulk).unit)
+
+    override def refresh(aspect: Text, document: Text): Unit =
+      Optional(held.get(document)).let: subject =>
+        Counsellor.this.refresh(aspect, subject.session, subject.path).unit
+
+    def failed(request: Text, reason: Text, detail: Text): Unit =
+      Optional(asked.remove(request)).let(_.fail(reason, detail).unit)
+
+  private def ensure(): Optional[Workspace] = making:
+    workspace.or:
+      val made: Optional[Workspace] = Workspace(t"fever-parser", options, capacity, outlet)
+      if made.absent then notice(t"error", t"fever: the compiler refused the parser's options")
+      made.let(current.set(_))
+      made
+
+  private def shut(): Unit = making:
+    workspace.let(_.shut())
+    current.set(null)
+    homes.values.nn.forEach(_.nn.shut())
+    homes.clear()
+    vacated.clear()
+    places.clear()
+    held.clear()
+    asked.clear()
+
+  // The workspace of a configuration: its options, with its classpath, which is without the
+  // module's own output (doc/lsp.md §5); and, if the configuration is ready, the module's
+  // sources, which is what gives it a typer.
+  private def configure(configuration: Counsel.Configured, key: Text): Optional[Workspace] =
+    val classpath: List[Text] =
+      configuration.classpath.filter: entry => configuration.output.lay(true)(_ != entry)
+
+    val stated: List[Text] =
+      if classpath.nil then configuration.options else
+        val separator: Text = java.io.File.pathSeparator.nn.tt
+        configuration.options + List(t"-classpath", classpath.join(separator))
+
+    val sources: Optional[List[Text]] = if configuration.ready then configuration.sources else Unset
+    val name: Text = t"fever-parser ${configuration.module}"
+    val made: Optional[Workspace] = Workspace(name, stated, capacity, outlet, sources)
+
+    if made.absent then
+      notice(t"error", t"fever: the compiler refused the options of ${configuration.module}").unit
+
+    made.let(homes.put(key, _))
+    made
+
+  // A workspace of a configuration which no document is of any longer is kept a while, and
+  // then shut: at once, if nothing lingers. Within `making`.
+  private def vacate(key: Optional[Text]): Unit =
+    key.let: key =>
+      Optional(homes.get(key)).let: workspace =>
+        if workspace.size == 0 then
+          vacated.put(key, juca.AtomicLong(java.lang.System.nanoTime))
+          sweep()
+          if !vacated.isEmpty && sweeping.compareAndSet(false, true) then watch()
+
+  // The workspaces no document is of are shut, which have been so for as long as one
+  // lingers, or are more than are spared, the longest empty first. One which a document
+  // has come to be of again is no longer among them. Within `making`.
+  private def sweep(): Unit =
+    val now: Long = java.lang.System.nanoTime
+
+    val empty: scala.collection.mutable.ArrayBuffer[(Text, Long)] =
+      scala.collection.mutable.ArrayBuffer()
+
+    vacated.forEach: (key, since) =>
+      if !Optional(homes.get(key)).lay(false)(_.size == 0) then vacated.remove(key)
+      else empty += ((key.nn, since.nn.get))
+
+    val ordered: scala.List[(Text, Long)] = empty.toList.sortBy(_(1))
+    val excess: Int = ordered.length - Counsellor.spare
+
+    ordered.zipWithIndex.foreach: (entry, index) =>
+      if index < excess || now - entry(1) >= linger*1000000L then
+        vacated.remove(entry(0))
+        Optional(homes.remove(entry(0))).let(_.shut())
+
+  // A thread which sweeps while anything lingers, and ends when nothing does.
+  private def watch(): Unit =
+    val pause: Long = (linger/4).max(20L).min(30000L)
+
+    val body: Runnable = () =>
+      while sweeping.get do
+        try Thread.sleep(pause) catch case _: InterruptedException => ()
+
+        making:
+          sweep()
+          if vacated.isEmpty then sweeping.set(false)
+
+    val thread: Thread = new Thread(body)
+    thread.setDaemon(true)
+    thread.setName("fever-sweeper")
+    thread.start()
+
+  // ── what the service's gauges are read from ──────────────────────────────────────────────
+
+  // How many documents are open, and how many requests are unanswered; and the workspace, if
+  // there is one, for its own.
+  def open: Int = held.size
+  def unanswered: Int = asked.size
+  def parsing: Optional[Workspace] = workspace
+  def configurations: Int = homes.size
+  def configuration(key: Text): Optional[Workspace] = Optional(homes.get(key))
+
+  // ── what it is told ──────────────────────────────────────────────────────────────────────
+
+  override def opened(session: Text, path: Text, kind: Text, version: Int, text: Text): Unit =
+    if kind == Counsellor.scala then ensure().let: workspace =>
+      val document: Text = name(session, path)
+
+      // A document which is opened again, as one is whose text had parted from the editor's,
+      // is of the workspace it was of, if that is still there: which is not to be shut for
+      // empty while it is opened in it.
+      making:
+        val place: Optional[Text] =
+          Optional(places.get(document)).let: key => if homes.containsKey(key) then key else Unset
+
+        val subject: Held = Held(session, path, false, false, place)
+        held.put(document, subject)
+        home(subject).or(workspace).open(document, text, version, path)
+
+  // A document's configuration: it is of that configuration's workspace from now on, with
+  // the text it has. One which is not ready is parsed with its options, and typed when it is
+  // heard again, ready. Nothing is done for a document which is not open.
+  override def configured(configuration: Counsel.Configured): Unit = making:
+    val document: Text = name(configuration.session, configuration.path)
+
+    val key: Text =
+      if configuration.ready then configuration.stamp else t"${configuration.stamp} (unready)"
+
+    Optional(held.get(document)).let: subject =>
+      if subject.home.lay(true)(_ != key) then
+        val before: Optional[Workspace] = home(subject)
+
+        Optional(homes.get(key)).or(configure(configuration, key)).let: after =>
+          before.let(_.revision(document)).let: revision =>
+            before.let(_.close(document))
+            held.put(document, subject.copy(clean = false, sound = false, home = key))
+            places.put(document, key)
+            after.open(document, revision.text, revision.version, subject.path)
+            vacate(subject.home)
+
+  // Edits which are not of the text held mean Fever's copy has parted from the editor's, and
+  // nothing true can be said of it: the document is let go, and the front asked to open it
+  // again, which it does with the whole text as it then is.
+  override def changed(session: Text, path: Text, version: Int, edits: List[pyrocosm.Edit])
+  :   Unit =
+
+    val document: Text = name(session, path)
+
+    Optional(held.get(document)).let: subject =>
+      home(subject).let: workspace =>
+        val made: List[Edit] = edits.map: edit => Edit(edit.start, edit.end, edit.text)
+
+        if !workspace.change(document, version, made) then
+          held.remove(document)
+          workspace.close(document)
+
+          notice
+            ( t"error",
+              t"fever: the edits of version ${version.toString.tt} are not of the text held " +
+                t"for $path, which is asked for again" )
+
+          reopen(session, path).unit
+
+  override def closed(session: Text, path: Text): Unit =
+    val document: Text = name(session, path)
+    places.remove(document)
+
+    Optional(held.remove(document)).let: subject =>
+      home(subject).let(_.close(document))
+      making(vacate(subject.home))
+
+  // The front which regains a tool tells it of every document again (the master design,
+  // §3.9), so nothing is kept for a link which is lost.
+  override def parted(): Unit = shut()
+
+  // ── what it is asked ─────────────────────────────────────────────────────────────────────
+
+  override def ask(request: LspService.Request): Unit =
+    val document: Text = name(request.session, request.path)
+    val place: Optional[Workspace] = Optional(held.get(document)).lay(workspace)(home(_))
+
+    place.lay(request.fail(LspService.unavailable, t"no document is open").unit): workspace =>
+      asked.put(request.id, request)
+
+      workspace.ask(request.id, document, request.method, request.payload, request.ask.version).let:
+        reason =>
+          asked.remove(request.id)
+          request.fail(reason).unit
+
+  override def cancel(request: LspService.Request): Unit =
+    asked.remove(request.id)
+    workspace.let(_.withdraw(request.id))
+    homes.values.nn.forEach(_.nn.withdraw(request.id))
+
+  override def stop(): Unit =
+    super.stop()
+    shut()

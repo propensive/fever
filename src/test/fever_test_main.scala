@@ -37,5 +37,13 @@ import pyrocosm.Harness
 // Fever's own suite, run WITHOUT fume, through the harness every tool's is (see
 // `pyrocosm.Harness`): `make test-plain` and CI use it; `fume run -c <test jar>` remains the
 // full experience.
-@main
-def runTests(): Unit = Harness.main(scala.Array(), Tests)
+//
+// `ServiceTests` uses `soundness.threads`, and says so, which makes it a capability. The harness
+// of the Pyrocosm this is built against takes pure suites, as Probably's `Suite.main` did before
+// Soundness 0.87.0; until it takes those which declare what they use, the suite is assumed pure
+// here, where it is run and nothing more. An `@main` method cannot declare what it uses, so
+// the entry point is an object which does.
+object runTests uses ServiceTests:
+  def main(arguments: scala.Array[String]): Unit =
+    Harness.main
+      ( scala.Array(), Tests, AnalysisTests, scala.caps.unsafe.unsafeAssumePure(ServiceTests) )

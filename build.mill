@@ -170,6 +170,18 @@ object settings:
     mvn"org.scala-lang:scala3-compiler_3:$scala",
     mvn"org.scala-lang:scala3-tasty-inspector_3:$scala")  // a script's entry point
 
+  // What the analysis is written with, beside the compiler: the half of the language server
+  // which reads trees (doc/lsp.md §8). It is loaded beneath the compiler, apart from the
+  // service, and only bytes cross between the two: so nothing of Pyrocosm's which runs a tool
+  // is among them, nor may be. What it has of Pyrocosm's is the vocabulary it answers in
+  // (`pyrocosm-counsel`, named where the module is), of which it has a copy of its own.
+  def analysisDeps(soundness: String) = Seq(
+    mvn"dev.propensive:anthology-driver:$soundness",         // the interactive session
+    mvn"dev.propensive:gossamer-core:$soundness",            // text
+    mvn"dev.propensive:harlequin-core:$soundness",           // the tokens, from Fever's trees
+    mvn"dev.propensive:parasite-core:$soundness",            // the parser's thread
+    mvn"dev.propensive:stratiform-core:$soundness")          // BinTEL, which it answers in
+
   def testDeps(soundness: String) = Seq(
     mvn"dev.propensive:probably-cli:$soundness",
     mvn"dev.propensive:probably-events:$soundness")
@@ -183,7 +195,7 @@ object settings:
 // version. The file is read as a source, so editing it invalidates every resolution.
 object deps extends CruxModule:
   def refsFiles = Task.Sources(mill.api.BuildCtx.workspaceRoot / "etc" / "refs")
-  def declared = Seq(Pin("propensive/proscala", "3.11.0-73957e0a02a6938a-pro-1.12.0"))
+  def declared = Seq(Pin("propensive/proscala", "3.11.0-d6777ffb73b04f4b-pro-1.13.1"))
 
   def soundness: T[String] = Task(version("soundness")())
   def pyrocosm: T[String] = Task(version("pyrocosm")())
@@ -206,15 +218,12 @@ trait Component(dependencies: PublishModule*) extends Fork:
   def moduleDeps: Seq[PublishModule] = dependencies
   def sources = Task.Sources(moduleDir)
 
-  // The beneficence plugin writes `META-INF/givens/<typeclass>` and `META-INF/services/probably.Suite`
-  // into every module that contributes an entry, so each is a *fragment* of a build-wide index rather
-  // than a whole file. Mill's default assembly rules are last-one-wins, which silently truncates
-  // them: with Soundness arriving as a few dozen component jars that collide on those entries, the
-  // givens index would lose almost everything, and `beneficence` reads it at runtime through
-  // `getResources`. Concatenate instead, exactly as the Soundness build does. Every fragment ends
-  // with a newline, so the empty separator is correct.
+  // Probably's plugin writes `META-INF/services/probably.Suite` into every module that contributes
+  // an entry, so each is a *fragment* of a build-wide index rather than a whole file. Mill's
+  // default assembly rules are last-one-wins, which silently truncates them. Concatenate instead,
+  // exactly as the Soundness build does. Every fragment ends with a newline, so the empty separator
+  // is correct.
   override def assemblyRules = super.assemblyRules ++ Seq(
-    mill.javalib.Assembly.Rule.AppendPattern("META-INF/givens/.*"),
     mill.javalib.Assembly.Rule.AppendPattern("META-INF/services/.*"))
 
 // Mixed into the library module that is released (`core`) — the module the `launcher` then pulls
@@ -277,12 +286,32 @@ object fever extends Project:
                mvn"dev.propensive:pyrocosm-compiler:${deps.pyrocosm()}",  // a notice as a diagnostic
                mvn"dev.propensive:lira-tool:${deps.lira()}")
 
+  // The analysis (doc/lsp.md §8): the documents of a workspace, and what is known of each by
+  // parsing it and, in time, by typing it. It knows the compiler, and of Pyrocosm only the
+  // vocabulary of the language server, in which it writes each answer; the service is to load
+  // it beneath the compiler's classes and speak to it in bytes. It is not among the modules
+  // released, until the service is.
+  object analysis extends Component(), Publishing:
+    def mvnDeps = Task:
+      settings.analysisDeps(deps.soundness())
+        ++ settings.compilerDeps(deps.proscala())
+        ++ Seq(mvn"dev.propensive:pyrocosm-counsel:${deps.pyrocosm()}")  // what it answers in
+
+  // The service (doc/lsp.md §2, §8): Fever's part in the language server, as a service of its
+  // daemon, which hears the front and has the analysis answer. It knows Pyrocosm and nothing of
+  // the compiler. Until the front is built nothing but the suite depends on it: `core` does
+  // not, the daemon does not run it, and it is not among the modules released.
+  object service extends Component(analysis), Publishing:
+    def mvnDeps = Task:
+      settings.soundnessDeps(deps.soundness())
+        ++ Seq(mvn"dev.propensive:pyrocosm-lsp:${deps.pyrocosm()}")
+
   // Fever's own suite, assembled into one jar that fume runs (`make test`, through
   // .pyrocosm/fume/config.tel) or plain `java` does (`make test-plain`, `fever.runTests`).
-  object test extends Component(core):
+  object test extends Component(core, analysis, service):
     def mvnDeps = Task:
       settings.testDeps(deps.soundness()) ++ Seq(mvn"dev.propensive:pyrocosm-harness:${deps.pyrocosm()}")
-    def scalacPluginMvnDeps = Task(Seq(mvn"dev.propensive:beneficence-plugin:${deps.soundness()}"))
+    def scalacPluginMvnDeps = Task(Seq(mvn"dev.propensive:probably-plugin:${deps.soundness()}"))
     def finalMainClass = "fever.runTests"
 
   // The invocation point, ALONE in its own module (`src/launcher/fever_launcher.scala` — just the

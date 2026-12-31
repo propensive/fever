@@ -1,0 +1,863 @@
+                                                                                                  /*
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃                                                                                                  ┃
+┃                                 ╭───╮╭───╮                                                       ┃
+┃                                 │   ││   │                                                       ┃
+┃                                 │   │╰───╯                                                       ┃
+┃                                 │   │╭───╮╭───╮╌────╮╭─────────╮                                 ┃
+┃                                 │   ││   ││   ╭──╮  ││   ╭─╮   │                                 ┃
+┃                                 │   ││   ││   │  ╰──╯│   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   ╰─╯   │                                 ┃
+┃                                 ╰───╯╰───╯╰───╯      ╰─────╌╰──╯                                 ┃
+┃                                                                                                  ┃
+┃    LIRA, version 0.1.0.                                                                          ┃
+┃    © Copyright 2026 Jon Pretty, Propensive OÜ.                                                   ┃
+┃                                                                                                  ┃
+┃    The primary distribution site is:                                                             ┃
+┃                                                                                                  ┃
+┃        https://lira.nexus/                                                                       ┃
+┃                                                                                                  ┃
+┃    Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file     ┃
+┃    except in compliance with the License. You may obtain a copy of the License at                ┃
+┃                                                                                                  ┃
+┃        https://www.apache.org/licenses/LICENSE-2.0                                               ┃
+┃                                                                                                  ┃
+┃    Unless required by applicable law or agreed to in writing,  software distributed under the    ┃
+┃    License is distributed on an "AS IS" BASIS,  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,    ┃
+┃    either express or implied. See the License for the specific language governing permissions    ┃
+┃    and limitations under the License.                                                            ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                                                                                                  */
+package fever
+
+import java.util.concurrent as juc
+import java.util.concurrent.atomic as juca
+
+import scala.collection.mutable.{ArrayBuffer, HashMap, HashSet}
+import scala.util.control.NonFatal
+
+import dotty.tools.dotc.*, ast.{tpd, untpd}, core.*
+import dotty.tools.dotc.interactive.InteractiveDriver.Outcome
+import dotty.tools.dotc.interfaces.Diagnostic as Level
+import dotty.tools.dotc.reporting.Diagnostic
+import dotty.tools.dotc.util.Spans
+
+import soundness.*
+
+import anthology.driver.Interactive
+
+// The compiler's side of the typer level of one workspace (doc/lsp.md §3.2, §9.1): anthology's
+// interactive session, which is Proscala's `InteractiveDriver` with a thread of its own, and
+// what Fever makes of each run of it. It is the `Typist` of the workspace's `TypeLoop`, whose
+// thread is the only one to ask anything of it but `cancel`.
+//
+// **What is typed.** A text which parses is typed as it is. One which does not is typed with
+// its masks (`Masks`), if each can be stood for: the text given to the compiler is the filled
+// one, which is as long as the document's, and between the parser and the typer each
+// placeholder is replaced by `???` ascribed the type of what it stands in for (§4.2). That
+// type is the declared one, for the body of a definition which declares it; and otherwise
+// that of the same extent of the **reference**, the typed tree of the last text which parsed,
+// typed in this driver for the purpose if it has not been. The reference may have errors of
+// its own, where the design asks for one with none: a text being written usually has, and a
+// type which has an error in it is not carried. A text which neither parses nor
+// can be masked is not typed (`Skipped`): the driver keeps what it last typed of the document,
+// which is what the other documents go on seeing.
+//
+// **What a mask may not be** (§4.1, fact 19): within an inline definition, or an argument of
+// an inline call; of a type which names something local, or which is no value's; in place of
+// a member, or of text which was taken away. Such a text is skipped, for now, where the
+// design would take the mask out to the next form.
+//
+// **What the others see.** A run types one source, and what the workspace's other documents
+// were typed against is what the driver had of it before. So each run says whether the
+// source's **shape** has changed: what it puts at the top of each package, and its text
+// without the bodies whose types are declared, which no other source can see into. A shape
+// which has changed makes the other documents stale (`moved`); one which has lost something
+// from the top of a package asks for a new driver (`taken`), since the driver would go on
+// seeing it (fact 21). This is exact in the direction which matters, and wide in the other:
+// the interface digests of §3.2, which say which documents refer to what changed, wait on a
+// session whose compiler has the pickler.
+object Typing:
+  // What a finished run made of a document: the version it typed, what the typer said of it
+  // which the parser had not, whether it was typed with masks, and what became of its shape.
+  // `colours` is the typed tier of its tokens, but for its comments (`Colours`), if it was
+  // typed without masks and they have been made, which is when they are wanted and not with
+  // the run (`colour`); and `tint` what changes when they do.
+  case class Typed
+    ( version: Int,
+      remarks: List[Remark],
+      masked:  Boolean,
+      moved:   Boolean,
+      taken:   Boolean,
+      nanos:   Long,
+      colours: Optional[Array[Int]^{}] = Unset,
+      tint:    Text                    = t"" )
+
+  // What the typist asks of its workspace: the file a document is, the last parse of a
+  // document, and the text of every document which is open, by its file.
+  trait Host:
+    def file(document: Text): Text
+    def parsed(document: Text): Optional[Parsed]
+    def buffers(): List[(Text, Text)]
+
+    // The files of the open documents whose newest text is not known to parse: which are
+    // not typed while that is so.
+    def unsound(): List[Text] = Nil
+
+  // What a source shows the others.
+  private case class Shape(tops: List[Sources.Top], digest: Text):
+    def lacks(that: Shape): Boolean = tops.stdlib.exists(!that.tops.stdlib.contains(_))
+
+  // The typed tree of a text which parsed, and that text.
+  private case class Reference(text: Text, tree: tpd.Tree)
+
+  // What a run's replacement found, written on the session's thread and read when the run has
+  // returned.
+  private final class Note:
+    val shape: Atomic[Optional[Shape]] = Atomic(Unset)
+
+  // A driver is made again when it has made this many runs: it has some 130,000 (fact 13).
+  private val runs: Long = 100000L
+
+  // And when it has typed this many characters. Each run of a source leaves what the run
+  // before it made of that source where the compiler can still reach it — the symbols, and
+  // with them their trees, which whatever was typed against them still refers to, and which
+  // refer in their turn to what was there when they were typed — and nothing in the compiler
+  // lets go of it: some twenty bytes for each character typed, in the soak (doc/lsp.md §14).
+  val budget: Long = 16L*1024*1024
+
+  // The compiler keeps, in the base of a context, the header of every source a position has
+  // been asked of, and so the source, until a run begins there (`Parsing`): and no run does
+  // in the base the driver parses in. It keeps the map to its own package, so it is reached
+  // by its accessor, which the JVM does not hide.
+  private def tidy(context: Contexts.Context): Unit =
+    try
+      val accessor = Universal.getClass(context.base).getMethod("magicHeaderCache").nn
+      Universal.cast[scala.collection.mutable.Map[?, ?]](accessor.invoke(context.base).nn).clear()
+    catch case NonFatal(error) => ()
+
+  private def digest(text: String): Text =
+    val hash = java.security.MessageDigest.getInstance("SHA-256").nn
+    val bytes = hash.digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)).nn
+    val builder = java.lang.StringBuilder(64)
+
+    bytes.foreach: byte =>
+      builder.append("0123456789abcdef".charAt((byte >> 4) & 15))
+      builder.append("0123456789abcdef".charAt(byte & 15))
+
+    builder.toString.tt
+
+  private def named(tree: untpd.Tree): String = tree match
+    case untpd.Ident(name)             => name.toString
+    case untpd.Select(qualifier, name) => named(qualifier)+"."+name.toString
+    case _                             => ""
+
+  // A piece of a text which is left out of its shape, or stands as another text in it.
+  private case class Cut(start: Int, end: Int, instead: String)
+
+  // What a source shows the others, read from its untyped tree. `text` is the text the tree
+  // is of, and `stood` what each mask of it stands in for, as the reference's text has it:
+  // a masked text has the shape of its reference, wherever the rest of it is the same.
+  private def shape(tree: untpd.Tree, text: String, stood: scala.List[Cut])
+    ( using Contexts.Context )
+  :   Shape =
+
+    val tops: ArrayBuffer[Sources.Top] = ArrayBuffer()
+    val cuts: ArrayBuffer[Cut] = ArrayBuffer()
+    cuts ++= stood
+
+    def literal(tree: untpd.Tree): String =
+      if !tree.span.exists then "" else text.substring(tree.span.start, tree.span.end).nn
+
+    // A definition's body, if no other source can see into it: its type is declared, and it
+    // is not inline.
+    def body(tree: untpd.ValOrDefDef): Unit =
+      val rhs = tree.rhs
+
+      if !tree.tpt.isEmpty && !rhs.isEmpty && rhs.span.exists && !tree.mods.is(Flags.Inline)
+      then cuts += Cut(rhs.span.start, rhs.span.end, "")
+
+    def member(tree: untpd.Tree): Unit = tree match
+      case tree: untpd.ValOrDefDef => body(tree)
+      case tree: untpd.ModuleDef   => tree.impl.body.foreach(member(_))
+
+      case tree: untpd.TypeDef =>
+        tree.rhs match
+          case template: untpd.Template => template.body.foreach(member(_))
+          case _                        => ()
+
+      case untpd.ExtMethods(_, methods) => methods.foreach(member(_))
+      case _                            => ()
+
+    def top(pack: String, tree: untpd.Tree): Unit =
+      tree match
+        case untpd.PackageDef(pid, statements) =>
+          val name = named(pid)
+
+          val nested =
+            if name == "<empty>" then pack else if pack.isEmpty then name else pack+"."+name
+
+          statements.foreach(top(nested, _))
+
+        case untpd.Thicket(trees) =>
+          trees.foreach(top(pack, _))
+
+        case tree: untpd.ModuleDef =>
+          tops += Sources.Top(pack.tt, tree.name.toString.tt, true)
+
+        case tree: untpd.TypeDef =>
+          tops += Sources.Top(pack.tt, tree.name.toString.tt, false)
+
+        case tree: untpd.ValOrDefDef =>
+          tops += Sources.Top(pack.tt, tree.name.toString.tt, true)
+
+        case untpd.ExtMethods(_, methods) =>
+          methods.foreach(top(pack, _))
+
+        case _: untpd.Import =>
+          ()
+
+        // Whatever else puts names at the top of a package is known by its text: if that
+        // changes, something may have been taken away.
+        case tree =>
+          if tree.span.exists then tops += Sources.Top(pack.tt, literal(tree).tt, true)
+
+      member(tree)
+
+    top("", tree)
+
+    // The cuts in their order, and none within another: of two which meet, the one which
+    // begins first is kept, and reaches as far as either.
+    val sorted = cuts.toList.sortBy: cut => (cut.start, -cut.end)
+    val builder = java.lang.StringBuilder()
+    var index = 0
+
+    sorted.foreach: cut =>
+      if cut.start >= index then
+        builder.append(text, index, cut.start)
+        builder.append('\u0000')
+        builder.append(cut.instead)
+        builder.append('\u0000')
+
+      if cut.end > index then index = cut.end.min(text.length)
+
+    if index < text.length then builder.append(text, index, text.length)
+    Shape(List.from(tops.distinct), digest(builder.toString))
+
+  // Whether a type could stand for a mask in another run (fact 19): it names nothing which
+  // is within a method or a value, and nothing the typer has yet to decide.
+  private def portable(tpe: Types.Type)(using Contexts.Context): Boolean =
+    val bound: ArrayBuffer[Types.Type] = ArrayBuffer()
+
+    val accumulator = new Types.TypeAccumulator[Boolean]:
+      def local(symbol: Symbols.Symbol): Boolean =
+        symbol.exists &&
+          symbol.ownersIterator.exists: owner => owner.isTerm && !owner.is(Flags.Package)
+
+      def apply(sound: Boolean, tpe: Types.Type): Boolean =
+        if !sound then false else tpe match
+          case tpe: Types.NamedType =>
+            if local(tpe.symbol) && !tpe.symbol.is(Flags.Module) then false
+            else foldOver(sound, tpe)
+
+          case tpe: Types.ThisType =>
+            !local(tpe.cls)
+
+          case tpe: Types.LambdaType =>
+            bound += tpe
+            foldOver(sound, tpe)
+
+          case tpe: Types.ParamRef =>
+            bound.exists(_ eq tpe.binder)
+
+          case _: Types.TypeVar | _: Types.SkolemType | _: Types.ErrorType =>
+            false
+
+          case Types.NoType | _: Types.WildcardType =>
+            false
+
+          case _ =>
+            foldOver(sound, tpe)
+
+    accumulator(true, tpe)
+
+  private def undefined(span: Spans.Span)(using Contexts.Context): untpd.Tree =
+    untpd.TypedSplice(tpd.ref(Symbols.defn.Predef_undefined).withSpan(span))
+
+  private def ascribed(span: Spans.Span, tpe: Types.Type)(using Contexts.Context): untpd.Tree =
+    untpd.Typed(undefined(span), untpd.TypedSplice(tpd.TypeTree(tpe).withSpan(span))).withSpan(span)
+
+  // The type of what a mask stands in for, in the reference: that of the widest expression
+  // which is exactly the extent the mask is of, if it is one a mask may have.
+  private def carried(reference: Reference, mask: Masks.Mask)(using Contexts.Context)
+  :   Optional[Types.Type] =
+
+    val span = Spans.Span(mask.was.start, mask.was.end)
+    val path = interactive.Interactive.pathTo(reference.tree, span)
+
+    val inlined = path.exists:
+      case tree: tpd.Inlined => !tree.call.isEmpty
+      case _                 => false
+
+    val exact = path.filter: tree =>
+      tree.isTerm && tree.span.exists && tree.span.start == span.start && tree.span.end == span.end
+
+    if inlined || exact.isEmpty then Unset else
+      val found: Types.Type = exact.last.tpe
+      val wide: Types.Type = found.widenTermRefExpr
+
+      val chosen: Optional[Types.Type] =
+        if !found.widen.isValueType then Unset else if found.isStable then found else wide
+
+      chosen.let: tpe => if tpe.isValueType && portable(tpe) then tpe else Unset
+
+  // The tree of a filled text with each placeholder replaced by what stands for its mask; or
+  // nothing, if one of them cannot be stood for. `body` is what stands for the whole body of
+  // a definition whose type is declared, which needs no type of its own, and `expression`
+  // for anything else, if something can.
+  private def stand
+    ( tree:       untpd.Tree,
+      masks:      List[Masks.Mask],
+      body:       Masks.Mask => untpd.Tree,
+      expression: Masks.Mask => Optional[untpd.Tree] )
+    ( using Contexts.Context )
+  :   Optional[untpd.Tree] =
+
+    val named: HashMap[Int, Masks.Mask] = HashMap()
+    masks.each: mask => if mask.named then named(mask.extent.start) = mask
+    val found: Atomic.Int = Atomic(0)
+    val missing: Atomic.Int = Atomic(0)
+
+    def placeholder(tree: untpd.Tree): Optional[Masks.Mask] = tree match
+      case tree: untpd.Ident if tree.span.exists && tree.span.end == tree.span.start + 1 =>
+        named.getOrElse(tree.span.start, Unset)
+
+      case _ =>
+        Unset
+
+    def declared(tree: untpd.ValOrDefDef): Optional[untpd.Tree] =
+      if tree.tpt.isEmpty then Unset else placeholder(tree.rhs).let: mask =>
+        found() = found() + 1
+        body(mask)
+
+    object mapper extends untpd.UntypedTreeMap:
+      private val depth: Atomic.Int = Atomic(0)
+
+      private def other(tree: untpd.Tree)(using Contexts.Context): untpd.Tree =
+        placeholder(tree).lay(super.transform(tree)): mask =>
+          found() = found() + 1
+          val stood: Optional[untpd.Tree] = if depth() > 0 then Unset else expression(mask)
+          if stood.absent then missing() = 1
+          stood.or(tree)
+
+      override def transform(tree: untpd.Tree)(using Contexts.Context): untpd.Tree = tree match
+        case tree: untpd.ValOrDefDef if tree.mods.is(Flags.Inline) =>
+          depth() = depth() + 1
+          try super.transform(tree) finally depth() = depth() - 1
+
+        case tree: untpd.ValDef =>
+          declared(tree).lay(super.transform(tree)): rhs => cpy.ValDef(tree)(rhs = rhs)
+
+        case tree: untpd.DefDef =>
+          declared(tree).lay(super.transform(tree)): rhs => cpy.DefDef(tree)(rhs = rhs)
+
+        case _ =>
+          other(tree)
+
+    val mapped = mapper.transform(tree)
+    if missing() != 0 || found() != named.size then Unset else mapped
+
+  private def span(mask: Masks.Mask): Spans.Span =
+    Spans.Span(mask.extent.start, mask.extent.end)
+
+  // A text of a source as the driver is given it: the text, which is filled if it has masks;
+  // the masks; and the text their types are carried from.
+  private case class Draft(text: Text, masks: List[Masks.Mask], basis: Optional[Text])
+
+  // Whether a draft can be typed: it can; it could, if its reference were typed in this
+  // driver; or it cannot, and why.
+  private enum Verdict:
+    case Ready, Wanting
+    case Never(reason: Text)
+
+  // How mending a source went: it is as it was last typed; the run was stopped; or there is
+  // nothing to mend it with, and the driver is to be made again.
+  private enum Mending:
+    case Mended, Stopped, Hopeless
+
+final class Typing
+  ( options: List[Text], sources: List[Text], host: Typing.Host, budget: Long = Typing.budget )
+extends TypeLoop.Typist:
+
+  import Typing.{Cut, Draft, Mending, Note, Reference, Shape, Typed, Verdict}
+
+  private val session: juca.AtomicReference[Interactive] = juca.AtomicReference()
+  private val generation: juca.AtomicLong = juca.AtomicLong()
+  private val made: juca.AtomicLong = juca.AtomicLong()
+  private val done: juca.AtomicLong = juca.AtomicLong()
+  private val spent: juca.AtomicLong = juca.AtomicLong()
+  private val results: juc.ConcurrentHashMap[Text, Typed] = juc.ConcurrentHashMap()
+
+  // The sources of the module which are files, as they are known to be now.
+  private val files: juc.ConcurrentHashMap[Text, java.lang.Boolean] = juc.ConcurrentHashMap()
+  sources.each(files.put(_, java.lang.Boolean.TRUE))
+
+  // What the driver there now is has of each source: its shape when it was last typed, and
+  // the text the driver was given for it when it was made, which is what it has read of a
+  // source it has not been asked to type. The typer's thread's alone.
+  private val shapes: HashMap[Text, Shape] = HashMap()
+  private val handed: HashMap[Text, Text] = HashMap()
+
+  // The shape of a source as it is on the disk, where that has been read: it is true of any
+  // driver, since each reads the file.
+  private val disk: HashMap[Text, Shape] = HashMap()
+  private val references: HashMap[Text, Reference] = HashMap()
+
+  // What the driver last finished a run of, for each source; and the sources whose last run
+  // did not finish. A run which is stopped has entered the source's definitions and not
+  // typed them, and whatever is typed against them before the source is typed again is
+  // wrong: so such a source is mended, by a run of what it last finished, before any other
+  // source is typed (§3.2).
+  private val settled: HashMap[Text, Draft] = HashMap()
+  private val marred: HashSet[Text] = HashSet()
+
+  // The sources the driver was made with a text of which does not parse: nothing is to be
+  // had by typing them as they were given.
+  private val unfit: HashSet[Text] = HashSet()
+
+  // ── the gauges ───────────────────────────────────────────────────────────────────────────
+
+  // How many drivers have been made, and how many runs the one there is has made.
+  def drivers: Long = made.get
+  def runs: Long = done.get
+  def live: Boolean = session.get != null
+  override def worn: Boolean = spent.get >= budget
+
+  // What the last finished run made of a document.
+  def result(document: Text): Optional[Typed] = Optional(results.get(document))
+
+  // ── the driver ───────────────────────────────────────────────────────────────────────────
+
+  private def absolute(file: Text): String =
+    java.nio.file.Paths.get(file.s).nn.toAbsolutePath.nn.toString
+
+  // The driver, made if there is none: with every open document as its buffer, and every
+  // other source of the module as its file. Nothing, if the compiler refuses the options.
+  private def driver(): Optional[Interactive] =
+    Optional(session.get).or:
+      val buffers = host.buffers()
+      val open: scala.List[Text] = buffers.map(_(0)).stdlib
+      val rest: ArrayBuffer[String] = ArrayBuffer()
+      files.forEach: (file, known) => if !open.contains(file.nn) then rest += file.nn.s
+
+      val fresh = new Interactive(null)
+      shapes.clear()
+      handed.clear()
+      references.clear()
+      settled.clear()
+      marred.clear()
+      unfit.clear()
+      results.clear()
+      buffers.each: (file, text) => handed(file) = text
+      val arguments: scala.List[String] = (t"-color:never" :: options).map(_.s).stdlib
+      val texts: scala.List[(String, String)] = buffers.stdlib.map: (file, text) => (file.s, text.s)
+      val accepted = fresh.open(arguments, texts, rest.toList)
+
+      if !accepted then
+        fresh.shut()
+        Unset
+      else
+        made.incrementAndGet()
+        done.set(0L)
+        spent.set(0L)
+        session.set(fresh)
+        fresh
+
+  // The driver is let go, and the next run makes another.
+  private def drop(): Unit =
+    generation.incrementAndGet()
+    Optional(session.getAndSet(null)).let(_.shut())
+
+  def cancel(): Unit = Optional(session.get).let(_.cancel().unit)
+  def renew(): Unit = drop()
+
+  // The driver's run is stuck, and so is the thread which asked for it: it is let go from
+  // another, and whatever that run comes to is not kept.
+  def forsake(): Unit = drop()
+
+  def shut(): Unit = drop()
+
+  // ── a run ────────────────────────────────────────────────────────────────────────────────
+
+  private def remark(diagnostic: Diagnostic): Remark =
+    val severity = diagnostic.level match
+      case Level.ERROR   => Remark.Severity.Error
+      case Level.WARNING => Remark.Severity.Warning
+      case _             => Remark.Severity.Information
+
+    val position = diagnostic.pos
+    val extent = if position.exists then Extent(position.start, position.end) else Extent(0, 0)
+    Remark(extent, severity, diagnostic.msg.errorId.errorNumber, diagnostic.message.tt)
+
+  // What a run said of the source it typed: not what it said of another it read, nor the
+  // compiler's count of what it had said already.
+  private def remarks(diagnostics: scala.List[Diagnostic], file: Text): scala.List[Remark] =
+    val path = absolute(file)
+
+    diagnostics.collect:
+      case diagnostic if diagnostic.pos.exists && diagnostic.pos.source.file.nn.path == path =>
+        remark(diagnostic)
+
+      case diagnostic if !diagnostic.pos.exists && diagnostic.level == Level.ERROR =>
+        remark(diagnostic)
+
+  // The shape of a text which the driver has and Fever has not typed in it, by a parse of
+  // its own.
+  private def outline(driver: Interactive, file: Text, text: Text): Shape =
+    val parsed = driver.parse(file.s, text.s)
+
+    try Typing.shape(parsed.tree, text.s, scala.Nil)(using parsed.context)
+    finally Typing.tidy(parsed.context)
+
+  // What the driver has of a source which it has not been asked to type: the buffer it was
+  // made with, or the file.
+  private def read(file: Text): Optional[Text] =
+    try
+      val path = java.nio.file.Paths.get(file.s).nn
+
+      if !files.containsKey(file) || !java.nio.file.Files.isRegularFile(path) then Unset
+      else java.nio.file.Files.readString(path).nn.tt
+    catch case NonFatal(error) => Unset
+
+  private def reference(file: Text, draft: Draft): Optional[Reference] =
+    references.getOrElse(file, Unset).let: reference =>
+      if draft.basis.lay(false)(_ == reference.text) then reference else Unset
+
+  // Whether a draft can be typed, found without a run: a run which was begun and then
+  // stopped would have to be mended. The filled text is parsed apart, and each mask which
+  // wants a type is looked up in the reference.
+  private def verdict(driver: Interactive, file: Text, draft: Draft): Verdict =
+    val parsed = driver.parse(file.s, draft.text.s)
+
+    if parsed.diagnostics.exists(_.level == Level.ERROR) then
+      Typing.tidy(parsed.context)
+      Verdict.Never(t"the text does not parse")
+    else if draft.masks.nil then
+      Verdict.Ready
+    else
+      val wanted: ArrayBuffer[Masks.Mask] = ArrayBuffer()
+
+      def want(mask: Masks.Mask): untpd.Tree =
+        wanted += mask
+        untpd.EmptyTree
+
+      val stood: Optional[untpd.Tree] =
+        try
+          Typing.stand(parsed.tree, draft.masks, mask => untpd.EmptyTree, want(_))
+            ( using parsed.context )
+        finally Typing.tidy(parsed.context)
+
+      if stood.absent then Verdict.Never(t"a mask cannot be stood for")
+      else if wanted.isEmpty then Verdict.Ready
+      else
+        reference(file, draft).lay(Verdict.Wanting): reference =>
+          val carried: Boolean = driver.ask: session =>
+            wanted.forall(Typing.carried(reference, _)(using session.context).present)
+
+          if carried then Verdict.Ready else Verdict.Never(t"a mask cannot be stood for")
+
+  // One run of the driver over a draft of a source, and what was noted of it. A run which
+  // finishes is what the source is from now on; one which does not leaves it marred.
+  private def attempt(driver: Interactive, file: Text, draft: Draft): (Outcome, Note) =
+    val note: Note = Note()
+    val carrying: Optional[Reference] = reference(file, draft)
+
+    val stood: scala.List[Cut] = draft.masks.stdlib.map: mask =>
+      val instead: String =
+        draft.basis.lay(""): basis =>
+          if mask.was.start < 0 || mask.was.end > basis.length then ""
+          else basis.s.substring(mask.was.start, mask.was.end).nn
+
+      Cut(mask.extent.start, mask.extent.end, instead)
+
+    val replace: (untpd.Tree, Contexts.Context) => untpd.Tree = (tree, context) =>
+      given Contexts.Context = context
+
+      def expression(mask: Masks.Mask): Optional[untpd.Tree] =
+        carrying.let(Typing.carried(_, mask)).let(Typing.ascribed(Typing.span(mask), _))
+
+      val replaced: Optional[untpd.Tree] =
+        if draft.masks.nil then tree else
+          try
+            Typing.stand
+              ( tree, draft.masks, mask => Typing.undefined(Typing.span(mask)), expression(_) )
+          catch case NonFatal(error) => Unset
+
+      // What was found to stand for every mask no longer does: the run is stopped, and the
+      // source mended.
+      if replaced.absent then driver.cancel().unit
+      else note.shape() = Typing.shape(tree, draft.text.s, stood)
+
+      replaced.or(tree)
+
+    done.incrementAndGet()
+    spent.addAndGet(draft.text.length.toLong)
+    val outcome: Outcome = driver.typecheck(file.s, draft.text.s, replace)
+
+    outcome match
+      // A run whose tree was never offered for replacement was of a text the parser had an
+      // error in, which the driver has typed as the parser recovered it.
+      case Outcome.Finished(_) =>
+        if note.shape().absent then marred += file else
+          marred -= file
+          settled(file) = draft
+          note.shape().let(shapes(file) = _)
+          if draft.masks.nil then refer(driver, file, draft.text)
+
+      // A run which was stopped, or which threw, has entered what the source defines and
+      // not typed it.
+      case _ =>
+        marred += file
+
+    (outcome, note)
+
+  // A source whose last run did not finish is typed again as it last finished one: or, if
+  // it never has in this driver, as the driver first had it.
+  private def mend(driver: Interactive, file: Text): Mending =
+    val draft: Optional[Draft] =
+      settled.getOrElse(file, Unset).or:
+        handed.getOrElse(file, Unset).or(read(file)).let(Draft(_, Nil, Unset))
+
+    draft.lay(Mending.Hopeless): draft =>
+      attempt(driver, file, draft)(0) match
+        case Outcome.Cancelled =>
+          Mending.Stopped
+
+        case Outcome.Finished(_) =>
+          if marred.contains(file) then Mending.Hopeless else Mending.Mended
+
+        case _ =>
+          Mending.Hopeless
+
+  // Whether a source the driver was made with as a buffer has yet to be typed in it, and
+  // can be: the text it was given parses.
+  private def waiting(driver: Interactive, file: Text): Boolean =
+    !settled.contains(file) && !unfit.contains(file) && handed.getOrElse(file, Unset).lay(false):
+      text =>
+        val ready: Boolean = verdict(driver, file, Draft(text, Nil, Unset)) == Verdict.Ready
+        if !ready then unfit += file
+        ready
+
+  // Every marred source but one is mended. And so is every source of a document whose text
+  // does not parse, and which this driver has not typed: such a document is not typed while
+  // it is so, and a source which is never typed is one the others come to by the compiler's
+  // reading of it when it is first referred to, in the midst of their own runs — which, in
+  // the soak, had them throw an assertion of the compiler's in each new driver. It is
+  // typed as the driver was given it, which is as it last parsed.
+  private def restore(driver: Interactive, but: Text): Mending =
+    val untyped: scala.List[Text] =
+      host.unsound().stdlib.filter: file =>
+        file != but && !marred.contains(file) && waiting(driver, file)
+
+    (marred.toList.filter(_ != but) ++ untyped).foldLeft(Mending.Mended): (state, file) =>
+      if state != Mending.Mended then state else mend(driver, file)
+
+  def run(document: Text, revision: Revision, whole: Boolean): TypeLoop.Ending =
+    val start = java.lang.System.nanoTime
+    val epoch = generation.get
+    if done.get >= Typing.runs then drop()
+
+    driver().lay(TypeLoop.Ending.Failed(t"the compiler refused the options")): driver =>
+      val file = host.file(document)
+
+      val parsed: Optional[Parsed] =
+        host.parsed(document).let: parsed =>
+          if parsed.version == revision.version then parsed else Unset
+
+      val masks: List[Masks.Mask] = if whole then Nil else parsed.lay(Nil)(_.masks)
+      val unsound: Boolean = parsed.lay(false)(!_.sound)
+      val basis: Optional[Text] = parsed.let(_.basis).let(_.reference.revision.text)
+
+      // What a mask may be here: something which stands for an expression, or for nothing
+      // where there was nothing.
+      val standable: Boolean = masks.stdlib.forall: mask =>
+        mask.named || (mask.form == Masks.Form.Insertion && mask.was.nil)
+
+      val draft: Draft =
+        if masks.nil then Draft(revision.text, Nil, Unset)
+        else Draft(Masks.fill(revision.text, masks), masks, basis)
+
+      // A text which is not to be typed leaves its source as it was: which is to be mended,
+      // if its last run was stopped.
+      def skipped(reason: Text): TypeLoop.Ending =
+        if !marred.contains(file) && !waiting(driver, file)
+        then TypeLoop.Ending.Skipped(reason)
+        else mend(driver, file) match
+          case Mending.Mended   => TypeLoop.Ending.Skipped(reason)
+          case Mending.Stopped  => TypeLoop.Ending.Cancelled
+          case Mending.Hopeless => TypeLoop.Ending.Unfit
+
+      // The compiler passes over what is between the parser and the typer when the parser
+      // has reported an error, so a text is typed only if it is known to parse: by the
+      // parser's thread, or, where that has yet to say, by a parse here.
+      def ready: Verdict =
+        if parsed.lay(false)(_.sound) then Verdict.Ready else verdict(driver, file, draft)
+
+      // The reference a mask wants a type of is typed, and the draft looked at again.
+      def referred(basis: Text): Verdict =
+        attempt(driver, file, Draft(basis, Nil, Unset))(0) match
+          case Outcome.Finished(_) =>
+            if reference(file, draft).absent then Verdict.Never(t"a mask cannot be stood for")
+            else verdict(driver, file, draft)
+
+          case _ =>
+            Verdict.Wanting
+
+      restore(driver, file) match
+        case Mending.Stopped  => TypeLoop.Ending.Cancelled
+        case Mending.Hopeless => TypeLoop.Ending.Unfit
+
+        case Mending.Mended =>
+          if unsound && (masks.nil || !standable) then skipped(t"the text does not parse") else
+            val before: Optional[Shape] =
+              shapes.getOrElse(file, Unset).or(seen(driver, file, draft.text))
+
+            val first: Verdict = ready
+
+            val second: Verdict =
+              if first != Verdict.Wanting then first else basis.lay(first)(referred(_))
+
+            second match
+              case Verdict.Never(reason) => skipped(reason)
+              case Verdict.Wanting       => TypeLoop.Ending.Cancelled
+
+              case Verdict.Ready =>
+                typed(driver, document, file, revision, draft, parsed, before, start, epoch)
+
+  // The run of a draft which is ready, and what is made of it.
+  private def typed
+    ( driver:   Interactive,
+      document: Text,
+      file:     Text,
+      revision: Revision,
+      draft:    Draft,
+      parsed:   Optional[Parsed],
+      before:   Optional[Shape],
+      start:    Long,
+      epoch:    Long )
+  :   TypeLoop.Ending =
+
+    val (outcome, note) = attempt(driver, file, draft)
+
+    if generation.get != epoch then TypeLoop.Ending.Cancelled else outcome match
+      case Outcome.Finished(diagnostics) if note.shape().absent =>
+        TypeLoop.Ending.Skipped(t"the text does not parse")
+
+      case Outcome.Finished(diagnostics) =>
+        val said = remarks(diagnostics, file)
+        val parsers: scala.List[Remark] = parsed.lay(scala.Nil)(_.remarks.stdlib)
+        val typers = said.filter(!parsers.contains(_))
+        val after: Optional[Shape] = note.shape()
+        val moved: Boolean = after.lay(true): after => before.lay(true)(_ != after)
+        val taken: Boolean = after.lay(false): after => before.lay(false)(_.lacks(after))
+
+        results.put
+          ( document,
+            Typed
+              ( revision.version, List.from(typers), !draft.masks.nil, moved, taken,
+                java.lang.System.nanoTime - start ) )
+
+        TypeLoop.Ending.Finished(false)
+
+      case Outcome.Cancelled =>
+        TypeLoop.Ending.Cancelled
+
+      case Outcome.Failed(error) =>
+        TypeLoop.Ending.Failed(TypeLoop.reason(error))
+
+  // The shape the driver has of a source which Fever has not typed in it: nothing to
+  // compare, if what it has is this very text; and nothing known, if it has nothing.
+  private def seen(driver: Interactive, file: Text, text: Text): Optional[Shape] =
+    val had: Optional[Text] = handed.getOrElse(file, Unset).or(read(file))
+
+    had.let: had =>
+      try outline(driver, file, had) catch case NonFatal(error) => Unset
+
+  // The tree of a run of a text which parsed is what masks are measured from, until the
+  // next. It may have errors of its own: a type which has one in it is not carried
+  // (`portable`), and every other is what the typer made of that text.
+  private def refer(driver: Interactive, file: Text, text: Text): Unit =
+    Optional(driver.ask(_.tree(file.s))).lay(references.remove(file).unit): tree =>
+      references(file) = Reference(text, tree)
+
+  // ── what is not open ─────────────────────────────────────────────────────────────────────
+
+  // A source of the module as it now is on the disk: one which has changed, one which is
+  // new, one which is gone, or a document which has been closed and is its file again. It is
+  // typed once more in the driver which is kept (§5, §6). `true` if the driver is to be made
+  // again instead: something may have been taken from the top of a package.
+  override def reread(file: Text): Boolean =
+    val known: Boolean = files.containsKey(file)
+    val exists: Boolean = java.nio.file.Files.isRegularFile(java.nio.file.Paths.get(file.s).nn)
+    val before: Optional[Shape] = shapes.getOrElse(file, Unset).or(disk.getOrElse(file, Unset))
+    if exists then files.put(file, java.lang.Boolean.TRUE) else files.remove(file)
+    shapes.remove(file)
+    handed.remove(file)
+    references.remove(file)
+
+    Optional(session.get).lay(false): driver =>
+      if !exists then
+        disk.remove(file)
+        settled.remove(file)
+        driver.ask(_.close(file.s))
+        known || before.lay(false)(!_.tops.nil) || marred.contains(file)
+      else
+        val after: Optional[Shape] =
+          read(file).let: text =>
+            try outline(driver, file, text) catch case NonFatal(error) => Unset
+
+        after.lay(disk.remove(file).unit)(disk(file) = _)
+        val renew: Boolean = after.lay(true): after => before.lay(known)(_.lacks(after))
+
+        // The source is typed as its file, and is marred no longer, if that run finishes.
+        if renew then true else
+          done.incrementAndGet()
+          settled.remove(file)
+
+          driver.close(file.s) match
+            case Outcome.Finished(_) => marred.remove(file)
+            case _                   => marred += file
+
+          marred.contains(file)
+
+  // The typed tier of a source's tokens, from the trees of its last run, which finished and
+  // was of the text as it is: made on the session's thread, where those trees are good.
+  private def paint(driver: Interactive, file: Text): Optional[Array[Int]^{}] =
+    try
+      driver.ask: session =>
+        Optional(session.unit(file.s)).let: unit =>
+          val context = session.context.fresh.setCompilationUnit(unit)
+          Colours.typed(unit.source, unit.untpdTree, unit.tpdTree)(using context)
+    catch case NonFatal(error) => Unset
+
+  // The typed tier of a document's tokens is made, if it has not been, from the last run of
+  // it: which is to have been of `revision`, without masks, and the last of its source.
+  // `true` if there are now tokens which there were not. Asked on the typer's thread.
+  def colour(document: Text, revision: Revision): Boolean =
+    val file = host.file(document)
+
+    val fit: Boolean = !marred.contains(file) && settled.getOrElse(file, Unset).lay(false): draft =>
+      draft.masks.nil && draft.text == revision.text
+
+    Optional(results.get(document)).lay(false): result =>
+      if !fit || result.version != revision.version || result.masked || result.colours.present
+      then false
+      else Optional(session.get).lay(false): driver =>
+        paint(driver, file).lay(false): colours =>
+          results.put(document, result.copy(colours = colours, tint = Colours.stamp(colours)))
+          true
+
+  // A document is closed: what was made of it is let go.
+  def close(document: Text): Unit = results.remove(document).unit

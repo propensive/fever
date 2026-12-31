@@ -1,0 +1,2502 @@
+                                                                                                  /*
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃                                                                                                  ┃
+┃                                 ╭───╮╭───╮                                                       ┃
+┃                                 │   ││   │                                                       ┃
+┃                                 │   │╰───╯                                                       ┃
+┃                                 │   │╭───╮╭───╮╌────╮╭─────────╮                                 ┃
+┃                                 │   ││   ││   ╭──╮  ││   ╭─╮   │                                 ┃
+┃                                 │   ││   ││   │  ╰──╯│   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   ╰─╯   │                                 ┃
+┃                                 ╰───╯╰───╯╰───╯      ╰─────╌╰──╯                                 ┃
+┃                                                                                                  ┃
+┃    LIRA, version 0.1.0.                                                                          ┃
+┃    © Copyright 2026 Jon Pretty, Propensive OÜ.                                                   ┃
+┃                                                                                                  ┃
+┃    The primary distribution site is:                                                             ┃
+┃                                                                                                  ┃
+┃        https://lira.nexus/                                                                       ┃
+┃                                                                                                  ┃
+┃    Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file     ┃
+┃    except in compliance with the License. You may obtain a copy of the License at                ┃
+┃                                                                                                  ┃
+┃        https://www.apache.org/licenses/LICENSE-2.0                                               ┃
+┃                                                                                                  ┃
+┃    Unless required by applicable law or agreed to in writing,  software distributed under the    ┃
+┃    License is distributed on an "AS IS" BASIS,  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,    ┃
+┃    either express or implied. See the License for the specific language governing permissions    ┃
+┃    and limitations under the License.                                                            ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                                                                                                  */
+package fever
+
+import soundness.*
+
+import affirmations.trueFalseAffirmation
+import dysasymptotics.linearSize
+
+// The analysis (doc/lsp.md §8): the half of the language server which knows the compiler.
+object AnalysisTests extends Suite(m"Fever analysis tests"):
+  // Where the Scala library was loaded from, which under fume and under plain `java` alike is
+  // the suite's own jar: the classpath the parser's definitions are read from.
+  val library: Text =
+    val domain = Universal.getClass(scala.Predef).getProtectionDomain.nn
+    java.io.File(domain.getCodeSource.nn.getLocation.nn.toURI).getPath.nn.tt
+
+  // Soundness's own syntax, which is what Fever is for: capture sets among it.
+  val options: List[Text] =
+    List
+      ( t"-classpath", library, t"-new-syntax", t"-experimental", t"-Ycc-new",
+        t"-language:experimental.captureChecking", t"-language:experimental.separationChecking" )
+
+  val sound: Text = t"""package example
+
+import scala.collection.mutable
+
+// A comment
+object Greeter:
+  val greeting: String = "Hello"
+
+  def greet(name: String): String =
+    val message = greeting + ", " + name
+    message
+
+class Holder(val first: Object^, val second: Object^, val none: Object^{}):
+  def both: Object^{first, second} = first
+"""
+
+  // Each kind of definition an outline has, and each kind of fold.
+  val rich: Text = t"""package example.inner
+
+import scala.collection.mutable
+import scala.util.Try
+
+/** A greeter,
+ *  documented.
+ */
+object Greeter:
+  val greeting: String = "Hello"
+  var count = 0
+  val (left, right) = (1, 2)
+
+  // one
+  // two
+  @deprecated("use greet", "1.0")
+  def hail(name: String): String = greet(name)
+
+  def greet(name: String): String =
+    val message = greeting + ", " + name
+    message
+
+trait Shape:
+  type Area
+  def area: Area
+
+enum Colour:
+  case Red, Green
+  case Custom(hex: String)
+
+class Holder[element](val first: element):
+  given ordering: Ordering[Int] = Ordering.Int
+
+  extension (value: Int)
+    def twice: Int = value*2
+
+  def choose(flag: Boolean): Int = flag match
+    case true  => 1
+    case false => 0
+"""
+
+  // A text to be broken: a body of several statements, a call with arguments, a comment.
+  val ample: Text = t"""package example
+
+import scala.collection.mutable
+
+/* A comment */
+object Greeter:
+  val greeting: String = "Hello"
+
+  def greet(name: String): String =
+    val message = greeting + ", " + name
+    message
+
+  def twice(n: Int): Int = compute(n, 2)
+
+class Holder(val first: Object^, val second: Object^, val none: Object^{}):
+  def both: Object^{first, second} = first
+"""
+
+  def run(): Unit =
+    suite(m"Extents"):
+      val insertion = Edit(10, 10, t"abc")
+      val deletion = Edit(10, 14, t"")
+
+      test(m"an extent before an edit stays"):
+        Extent(2, 10).after(insertion)
+
+      . assert(_ == Extent(2, 10))
+
+      test(m"an extent after an edit moves by its change in length"):
+        (Extent(10, 12).after(insertion), Extent(14, 20).after(deletion))
+
+      . assert(_ == (Extent(13, 15), Extent(10, 16)))
+
+      test(m"an extent which encloses an edit grows or shrinks by it"):
+        (Extent(4, 20).after(insertion), Extent(4, 20).after(deletion))
+
+      . assert(_ == (Extent(4, 23), Extent(4, 16)))
+
+      test(m"an extent which an edit cuts across is not guessed at"):
+        Extent(12, 20).after(deletion)
+
+      . assert(_ == Unset)
+
+    suite(m"Revisions"):
+      val revision = Revision(t"one\ntwo\r\nthree", 1)
+
+      test(m"an edit replaces what is between its offsets"):
+        revision.revise(Edit(4, 7, t"deux"), 2).let(_.text)
+
+      . assert(_ == t"one\ndeux\r\nthree")
+
+      test(m"a revision has the version it was made with"):
+        revision.revise(Edit(0, 0, t""), 7).let(_.version)
+
+      . assert(_ == 7)
+
+      test(m"the edits of one change are each in the offsets the last one left"):
+        revision.revise(List(Edit(0, 3, t"1"), Edit(2, 5, t"2")), 2).let(_.text)
+
+      . assert(_ == t"1\n2\r\nthree")
+
+      test(m"an edit past the end of the text is refused"):
+        revision.revise(Edit(10, 99, t"x"), 2)
+
+      . assert(_ == Unset)
+
+      test(m"an edit whose end is before its start is refused"):
+        revision.revise(Edit(5, 4, t"x"), 2)
+
+      . assert(_ == Unset)
+
+      test(m"a line is found from an offset"):
+        List(0, 3, 4, 8, 9, 14).map(revision.line(_))
+
+      . assert(_ == List(0, 0, 1, 1, 2, 2))
+
+      test(m"a line's extent has neither its line feed nor its carriage return"):
+        List(0, 1, 2).map(revision.extent(_))
+
+      . assert(_ == List(Extent(0, 3), Extent(4, 7), Extent(9, 14)))
+
+      test(m"a text which ends with a line break has an empty last line"):
+        val ended = Revision(t"one\n", 1)
+        (ended.line(4), ended.extent(1))
+
+      . assert(_ == (1, Extent(4, 4)))
+
+    suite(m"Parsing"):
+      val parsing: Parsing = Parsing(options).or(panic(m"the compiler refused the options"))
+      def parse(text: Text): Parsed = parsing.parse(t"/example/Example.scala", Revision(text, 1))
+
+      test(m"a sound text, with capture sets of none and of two, has no remarks"):
+        parse(sound).remarks
+
+      . assert(_ == Nil)
+
+      test(m"a parse is of the revision it was given"):
+        parsing.parse(t"/example/Example.scala", Revision(sound, 12)).version
+
+      . assert(_ == 12)
+
+      test(m"a syntax error is a remark, with where it is"):
+        parse(t"object Broken:\n  def f(x: Int: Int = x\n").remarks.map: remark =>
+          (remark.severity, remark.extent)
+
+      . assert(_ == List((Remark.Severity.Error, Extent(29, 30))))
+
+      test(m"every token has an extent within the text, and they are in order"):
+        val lexemes = parse(sound).lexemes
+        var ordered = lexemes.size > 40
+        var index = 0
+
+        while index < lexemes.size do
+          val start = lexemes.starts.readUnchecked(index)
+          val end = lexemes.ends.readUnchecked(index)
+          if start > end || end > sound.length then ordered = false
+          if index > 0 && lexemes.starts.readUnchecked(index - 1) > start then ordered = false
+          index += 1
+
+        ordered
+
+      . assert(_ == true)
+
+      test(m"a comment is kept with the parse, and is no token"):
+        parse(sound).comments.map: extent => sound.s.substring(extent.start, extent.end).nn.tt
+
+      . assert(_ == List(t"// A comment"))
+
+      test(m"the parser's context keeps no source between parses, even of texts with errors"):
+        for index <- 1 to 20 do
+          val parsed = parse(t"object Broken$index:\n  def f(x: Int: Int = \"x\n")
+          parsed.lexemes
+          parsed.outline
+
+        parsing.remembered
+
+      . assert(_ == 0)
+
+    suite(m"Outlines"):
+      val parsing: Parsing = Parsing(options).or(panic(m"the compiler refused the options"))
+      def parse(text: Text): Parsed = parsing.parse(t"/example/Example.scala", Revision(text, 1))
+
+      val parsed: Parsed = parse(rich)
+      val items: List[Outline.Item] = parsed.outline.items
+      def slice(extent: Extent): Text = rich.s.substring(extent.start, extent.end).nn.tt
+      def item(index: Int): Outline.Item = items.stdlib(index)
+
+      test(m"the varied text parses with no remarks"):
+        parsed.remarks
+
+      . assert(_ == Nil)
+
+      test(m"each member is an item, in the order of the text, and bodies' locals are not"):
+        items.map(_.name)
+
+      . assert:
+          _ ==
+            List
+              ( t"example.inner", t"Greeter", t"greeting", t"count", t"left", t"right", t"hail",
+                t"greet", t"Shape", t"Area", t"area", t"Colour", t"Red", t"Green", t"Custom",
+                t"Holder", t"ordering", t"extension (value: Int)", t"twice", t"choose" )
+
+      test(m"an item's address has `#` after a type and `.` after a term or a package"):
+        items.map(_.key.or(t"-"))
+
+      . assert:
+          _ ==
+            List
+              ( t"example.inner", t"example.inner.Greeter", t"example.inner.Greeter.greeting",
+                t"example.inner.Greeter.count", t"example.inner.Greeter.left",
+                t"example.inner.Greeter.right", t"example.inner.Greeter.hail",
+                t"example.inner.Greeter.greet", t"example.inner.Shape",
+                t"example.inner.Shape#Area", t"example.inner.Shape#area", t"example.inner.Colour",
+                t"example.inner.Colour.Red", t"example.inner.Colour.Green",
+                t"example.inner.Colour.Custom", t"example.inner.Holder",
+                t"example.inner.Holder#ordering", t"-", t"example.inner.Holder#twice",
+                t"example.inner.Holder#choose" )
+
+      test(m"a definition with no name has no address, and nor has what is within it"):
+        val text = t"package p\n\ngiven Ordering[Int]:\n  def compare(a: Int, b: Int): Int = 0\n"
+        parse(text).outline.items.map(_.key.or(t"-"))
+
+      . assert(_ == List(t"p", t"-", t"-"))
+
+      test(m"a nested package's address is within the outer's, and a top-level name's is itself"):
+        val text = t"val top = 1\n\npackage outer:\n  package inner:\n    object Thing\n"
+        parse(text).outline.items.map(_.key.or(t"-"))
+
+      . assert(_ == List(t"top", t"outer", t"outer.inner", t"outer.inner.Thing"))
+
+      test(m"an item's ordinal is its place among them"):
+        items.map(_.ordinal)
+
+      . assert(_ == List.from(0 to 19))
+
+      test(m"each item names the item it is within"):
+        items.map(_.parent.or(-1))
+
+      . assert(_ == List(-1, 0, 1, 1, 1, 1, 1, 1, 0, 8, 8, 0, 11, 11, 11, 0, 15, 15, 17, 15))
+
+      test(m"each item has its sort"):
+        items.map(_.sort)
+
+      . assert:
+          import Outline.Sort.*
+
+          _ ==
+            List
+              ( Package, Object, Value, Variable, Value, Value, Method, Method, Trait, Type,
+                Method, Enum, Case, Case, Case, Class, Given, Extension, Method, Method )
+
+      test(m"a definition's detail is what is written between its name and its body"):
+        List(2, 3, 7, 14, 15, 16).map(item(_).detail)
+
+      . assert:
+          _ ==
+            List
+              ( t": String", t"", t"(name: String): String", t"(hex: String)",
+                t"[element](val first: element)", t": Ordering[Int]" )
+
+      test(m"an item's naming extent is of its name"):
+        items.filter(_.sort != Outline.Sort.Extension).all: item => slice(item.naming) == item.name
+
+      . assert(_ == true)
+
+      test(m"an item's extent is of the whole definition, annotations and body included"):
+        slice(item(6).extent)
+
+      . assert:
+          val annotation = t"@deprecated(\"use greet\", \"1.0\")\n"
+          _ == annotation + t"  def hail(name: String): String = greet(name)"
+
+      test(m"only what is annotated as deprecated is deprecated"):
+        items.filter(_.deprecated).map(_.name)
+
+      . assert(_ == List(t"hail"))
+
+      test(m"what is on several lines folds: imports, comments, definitions and blocks"):
+        parsed.outline.folds.map: fold =>
+          val revision = parsed.revision
+          (fold.sort, revision.line(fold.extent.start), revision.line(fold.extent.end))
+
+      . assert:
+          import Outline.Folding.*
+
+          _ ==
+            List
+              ( (Imports, 2, 3), (Comment, 5, 7), (Region, 8, 20), (Comment, 13, 14),
+                (Region, 15, 16), (Region, 18, 20), (Region, 19, 20), (Region, 22, 24),
+                (Region, 26, 28), (Region, 30, 38), (Region, 33, 34), (Region, 36, 38) )
+
+      val within: Int = rich.s.indexOf("greeting +") + 3
+      val chain: List[Extent] = parsing.chains(parsed, List(within)).head.or(Nil)
+
+      test(m"the innermost extent about an offset is the token it is in"):
+        chain.head.let(slice(_))
+
+      . assert(_ == t"greeting")
+
+      test(m"each extent of a chain encloses the one before it, and is not the same"):
+        chain.zip(chain.skip(1)).all: (inner, outer) => outer.encloses(inner) && outer != inner
+
+      . assert(_ == true)
+
+      test(m"a chain passes through the expression and the object about the offset"):
+        List(t"greeting + \", \" + name", t"object Greeter:").map: start =>
+          chain.exists(slice(_).starts(start))
+
+      . assert(_ == List(true, true))
+
+      test(m"a chain ends with the whole text"):
+        chain.last
+
+      . assert(_ == Extent(0, rich.length))
+
+    suite(m"Carrying"):
+      val parsing: Parsing = Parsing(options).or(panic(m"the compiler refused the options"))
+      val path: Text = t"/example/Example.scala"
+
+      // The parse of a text, carried through an edit to it, if it may be.
+      def carry(text: Text, edit: Edit): Optional[Parsed] =
+        val before = Revision(text, 1)
+        val after = before.revise(edit, 2).or(panic(m"the edit is not of the text"))
+        parsing.carry(parsing.parse(path, before), List(edit), after)
+
+      // The edit which puts one text for the first of another within a text.
+      def swap(text: Text, old: Text, replacement: Text): Edit =
+        val start = text.s.indexOf(old.s)
+
+        if start < 0 then panic(m"the text has no $old")
+        else Edit(start, start + old.length, replacement)
+
+      def carried(text: Text, old: Text, replacement: Text): Boolean =
+        carry(text, swap(text, old, replacement)).present
+
+      // Everything which is asked of a parse: of a carried parse it is to be what it is of a
+      // parse of the same text.
+      def told(parsed: Parsed): List[Text] = Soak.told(parsing, parsed, 5)
+
+      def fresh(parsed: Parsed): Parsed = parsing.parse(path, parsed.revision)
+
+      // Where `name` is used in a body, as the argument of `greet(name)`.
+      val used: Int = rich.s.indexOf("greet(name)") + 6
+
+      test(m"a comment which is written further is carried"):
+        carried(rich, t"// one", t"// one, and more")
+
+      . assert(_ == true)
+
+      test(m"a comment of several lines which is edited within a line is carried"):
+        carried(rich, t"A greeter,", t"A  greeter, of sorts")
+
+      . assert(_ == true)
+
+      test(m"a comment which is ended early is not carried"):
+        carried(rich, t"A greeter,", t"A */ greeter,")
+
+      . assert(_ == false)
+
+      test(m"a comment which gains a line is not carried"):
+        carried(rich, t"// one", t"// one\n  // and a half")
+
+      . assert(_ == false)
+
+      test(m"a name which is used in a body, and is written further, is carried"):
+        carried(rich, t"greet(name)", t"greet(names)")
+
+      . assert(_ == true)
+
+      test(m"a name which a definition has is not carried, since the outline shows it"):
+        carried(rich, t"def hail", t"def hails")
+
+      . assert(_ == false)
+
+      test(m"a parameter's name is not carried, since the outline shows it in the detail"):
+        carried(rich, t"flag: Boolean", t"flags: Boolean")
+
+      . assert(_ == false)
+
+      test(m"a name which becomes a keyword is not carried"):
+        carried(rich, t"+ name", t"+ new")
+
+      . assert(_ == false)
+
+      test(m"a name which becomes one the parser knows by its spelling is not carried"):
+        carried(rich, t"+ name", t"+ inline")
+
+      . assert(_ == false)
+
+      test(m"a name which gains a capital is not carried, since a pattern is read by that"):
+        carried(rich, t"+ name", t"+ Name")
+
+      . assert(_ == false)
+
+      test(m"a name which becomes two is not carried"):
+        carried(rich, t"+ name", t"+ na me")
+
+      . assert(_ == false)
+
+      test(m"the text of a string in a body is carried"):
+        carried(rich, t"\"Hello\"", t"\"Hello there\"")
+
+      . assert(_ == true)
+
+      test(m"a string which is ended early is not carried"):
+        carried(rich, t"\"Hello\"", t"\"Hel\"lo\"")
+
+      . assert(_ == false)
+
+      test(m"a string which becomes an interpolated one is not carried"):
+        carried(rich, t"\"Hello\"", t"s\"Hello\"")
+
+      . assert(_ == false)
+
+      test(m"a string in an annotation is not carried, since the outline reads the annotation"):
+        carried(rich, t"use greet", t"use greeting")
+
+      . assert(_ == false)
+
+      test(m"the text of an interpolated string is not carried"):
+        val text = "object One:\n  def one(n: Int) = s\"a $n b\"\n".tt
+        carried(text, "a $".tt, "aa $".tt)
+
+      . assert(_ == false)
+
+      test(m"more space between two tokens which had some is carried"):
+        carried(rich, t"greeting + \", \"", t"greeting  + \", \"")
+
+      . assert(_ == true)
+
+      test(m"the first space between two tokens which had none is not carried"):
+        carried(rich, t"value*2", t"value *2")
+
+      . assert(_ == false)
+
+      test(m"the last space between two tokens is not carried"):
+        carried(rich, t"greeting + \", \"", t"greeting+ \", \"")
+
+      . assert(_ == false)
+
+      test(m"space which begins a line is not carried, since it is the line's indentation"):
+        carried(rich, t"    message\n", t"     message\n")
+
+      . assert(_ == false)
+
+      test(m"a text with markup in it is not carried"):
+        val text = t"object One:\n  val one = <a>b</a> // one\n"
+        carried(text, t"// one", t"// ones")
+
+      . assert(_ == false)
+
+      test(m"an edit which leaves the text as it was is carried"):
+        carry(rich, Edit(14, 18, t"e.in")).let(_.version)
+
+      . assert(_ == 2)
+
+      test(m"a carried parse has the tree of the parse it was carried from, and the new text"):
+        carry(rich, Edit(used + 4, used + 4, t"s")).let: parsed =>
+          (parsed.carried, parsed.shifts, parsed.revision.text.s.contains("greet(names)"))
+
+      . assert(_ == (true, List(Shift(used, used + 4, 1)), true))
+
+      test(m"what is asked of a carried parse is what a parse of the same text gives"):
+        carry(rich, swap(rich, t"greet(name)", t"greet(names)")).let: parsed =>
+          told(parsed) == told(fresh(parsed))
+
+      . assert(_ == true)
+
+      test(m"a line put again with one name in it written further is carried, as that name is"):
+        val line = t"  def hail(name: String): String = greet(name)"
+        val again = t"  def hail(name: String): String = greet(names)"
+        carry(rich, swap(rich, line, again)).let(_.shifts)
+
+      . assert(_ == List(Shift(used, used + 4, 1)))
+
+      test(m"edits to one piece, one after another, are one shift"):
+        val first = Edit(used + 4, used + 4, t"s")
+        val second = Edit(used + 5, used + 5, t"x")
+        val third = Edit(used, used + 1, t"")
+        val before = Revision(rich, 1)
+        val after = before.revise(List(first, second, third), 2).or(panic(m"not of the text"))
+
+        parsing.carry(parsing.parse(path, before), List(first, second, third), after).let: parsed =>
+          (parsed.shifts, told(parsed) == told(fresh(parsed)))
+
+      . assert(_ == (List(Shift(used, used + 4, 1)), true))
+
+      // Every edit of one character which can be made to the text: a letter, a space, a quote
+      // or a star put in at each offset, and the character at each taken out. Whatever is
+      // carried is held to what a parse of the same text gives; and a good many are carried.
+      test(m"of every edit of one character, none is carried to anything a parse would not give"):
+        val before = Revision(rich, 1)
+        val parsed = parsing.parse(path, before)
+        var carries = 0
+        var wrong: List[Text] = Nil
+        val texts = List(t"x", t" ", t"\"", t"*", t"/", t"_", t"X")
+
+        def attempt(edit: Edit): Unit =
+          before.revise(edit, 2).let: after =>
+            parsing.carry(parsed, List(edit), after).let: carried =>
+              carries += 1
+
+              if told(carried) != told(fresh(carried))
+              then wrong = t"${edit.start}-${edit.end} '${edit.text}'" :: wrong
+
+        for offset <- 0 to rich.length do
+          texts.each: text => attempt(Edit(offset, offset, text))
+          if offset < rich.length then attempt(Edit(offset, offset + 1, t""))
+
+        (wrong.reverse, carries > 500)
+
+      . assert(_ == (Nil, true))
+
+      // Edits made one after another, wherever a rule of chance puts them, each to the text
+      // the last carried one left: a parse is carried from a carried parse, through pieces
+      // which differ, and is held each time to what a parse of the same text gives. An edit
+      // which is not carried is not made, so the text stays one which parses.
+      test(m"of edits made one after another, each carried parse is what a parse would give"):
+        var seed = 20261230L
+        var current = parsing.parse(path, Revision(rich, 1))
+        var carries = 0
+        var most = 0
+        var wrong: List[Text] = Nil
+        val texts = List(t"x", t" ", t"y", t"e", t"  ", t"X", t"_", t"1")
+
+        def chance(bound: Int): Int =
+          seed = seed*6364136223846793005L + 1442695040888963407L
+          ((seed >>> 33)%bound).toInt
+
+        for step <- 1 to 1500 do
+          val length = current.revision.length
+          val offset = chance(length + 1)
+
+          val edit =
+            if chance(4) == 0 && offset < length then Edit(offset, offset + 1, t"")
+            else Edit(offset, offset, texts.stdlib(chance(8)))
+
+          current.revision.revise(edit, step + 1).let: after =>
+            parsing.carry(current, List(edit), after).let: carried =>
+              carries += 1
+              most = most.max(carried.shifts.stdlib.length)
+              if told(carried) != told(fresh(carried)) then wrong = t"step $step" :: wrong
+              current = carried
+
+          // A parse which has been carried through as many pieces as may be is made again.
+          if current.shifts.stdlib.length >= Carry.most then current = fresh(current)
+
+        (wrong.reverse, carries > 300, most > 16)
+
+      . assert(_ == (Nil, true, true))
+
+    suite(m"Masks"):
+      val parsing: Parsing = Parsing(options).or(panic(m"the compiler refused the options"))
+      val path: Text = t"/example/Example.scala"
+      import Masks.{Form, Mask, Piece}
+
+      // A text with one text put for the first of another within it.
+      def swap(text: Text, old: Text, replacement: Text): Text =
+        val start = text.s.indexOf(old.s)
+
+        if start < 0 then panic(m"the text has no $old") else
+          (text.s.substring(0, start).nn + replacement.s + text.s.substring(start + old.length)).tt
+
+      // The parse of the last of these texts, each parsed with the parse of the one before.
+      def follow(texts: List[Text]): Parsed =
+        var parsed: Optional[Parsed] = Unset
+        var version = 0
+
+        texts.each: text =>
+          version += 1
+          parsed = parsing.parse(path, Revision(text, version), parsed)
+
+        parsed.or(panic(m"no text was given"))
+
+      // The masks of a parse, each as its form and what of the text it covers.
+      def masks(parsed: Parsed): List[(Form, Text)] =
+        parsed.masks.map: mask =>
+          (mask.form, parsed.revision.text.s.substring(mask.extent.start, mask.extent.end).nn.tt)
+
+      def masked(old: Text, replacement: Text): List[(Form, Text)] =
+        masks(follow(List(ample, swap(ample, old, replacement))))
+
+      def names(parsed: Parsed): List[Text] = parsed.outline.items.map(_.name)
+
+      val all: List[Text] =
+        List(t"example", t"Greeter", t"greeting", t"greet", t"twice", t"Holder", t"both")
+
+      val unclosed: Text = swap(ample, t"compute(n, 2)", t"compute(n, 2")
+      val both: Text = swap(unclosed, t"greeting + ", t"greeting + (")
+      val three: Text = swap(both, t"+ name", t"+ name +")
+
+      test(m"two texts which are the same differ nowhere"):
+        Masks.differ(ample, ample)
+
+      . assert(_ == Unset)
+
+      test(m"two texts differ between the start they share and the end they share"):
+        Masks.differ(t"val a = foo(1)\n", t"val a = foo(1, 22)\n")
+
+      . assert(_ == Piece(Extent(13, 13), Extent(13, 17), Unset, true))
+
+      test(m"text taken out is a piece which is now nothing"):
+        Masks.differ(t"val a = foo(1)\n", t"val a = foo(1\n")
+
+      . assert(_ == Piece(Extent(13, 14), Extent(13, 13), Unset, true))
+
+      // The line put in begins as the line after it does, so it is the same text at five
+      // places: it is taken to be the whole line.
+      test(m"a line put in which begins as the next does is taken to be that line"):
+        Masks.differ(t"a\n  bar\n  baz\n", t"a\n  bar\n  bat(\n  baz\n")
+
+      . assert(_ == Piece(Extent(8, 8), Extent(8, 15), Unset, true))
+
+      val damage: List[Piece] = List(Piece(Extent(10, 12), Extent(10, 15), Unset, false))
+
+      test(m"a change after a piece of damage leaves it, and is a piece of its own"):
+        Masks.compose(damage, Piece(Extent(20, 20), Extent(20, 21), Unset, true))
+
+      . assert(_ == damage + List(Piece(Extent(17, 17), Extent(20, 21), Unset, true)))
+
+      val moved: Piece = Piece(Extent(10, 12), Extent(8, 13), Unset, false)
+
+      test(m"a change before a piece of damage moves it"):
+        Masks.compose(damage, Piece(Extent(2, 4), Extent(2, 2), Unset, true))
+
+      . assert(_ == List(Piece(Extent(2, 4), Extent(2, 2), Unset, true), moved))
+
+      test(m"a change which touches a piece of damage is one piece with it"):
+        Masks.compose(damage, Piece(Extent(15, 15), Extent(15, 16), Unset, true))
+
+      . assert(_ == List(Piece(Extent(10, 12), Extent(10, 16), Unset, true)))
+
+      test(m"a change which reaches beyond a piece of damage is one piece with it"):
+        Masks.compose(damage, Piece(Extent(8, 18), Extent(8, 9), Unset, true))
+
+      . assert(_ == List(Piece(Extent(8, 15), Extent(8, 9), Unset, true)))
+
+      test(m"a piece which is as it was is no piece"):
+        Masks.trim(Piece(Extent(2, 5), Extent(2, 5), Unset, true), t"a bcd e", t"a bcd e")
+
+      . assert(_ == Unset)
+
+      test(m"a piece is no more than what differs"):
+        Masks.trim(Piece(Extent(2, 5), Extent(2, 6), Unset, true), t"a bcd e", t"a bxxd e")
+
+      . assert(_ == Piece(Extent(3, 4), Extent(3, 5), Unset, true))
+
+      val filling: List[Mask] =
+        List
+          ( Mask(Extent(4, 13), Form.Expression, Extent(4, 13), true),
+            Mask(Extent(14, 17), Form.Insertion, Extent(14, 14), false) )
+
+      test(m"a text which is filled is as long, has its line breaks, and a name for an expression"):
+        Masks.fill(t"a = foo(\n  1) bcd e", filling)
+
+      . assert(_ == t"a = x   \n         e")
+
+      test(m"a tree which ends with the placeholder ends, in the text, where its mask does"):
+        val mask = Mask(Extent(4, 13), Form.Expression, Extent(4, 13), true)
+        (mask.stretch(Extent(4, 5)), mask.stretch(Extent(0, 5)), mask.stretch(Extent(0, 3)))
+
+      . assert(_ == (Extent(4, 13), Extent(0, 13), Extent(0, 3)))
+
+      test(m"of two masks, one within the other, the one which encloses is kept"):
+        Masks.join(List(Mask(Extent(6, 8), Form.Expression, Extent(6, 8), true)) + filling)
+
+      . assert(_ == filling)
+
+      test(m"masks which overlap, neither within the other, are no masks"):
+        Masks.join(List(Mask(Extent(10, 15), Form.Expression, Extent(10, 15), true)) + filling)
+
+      . assert(_ == Unset)
+
+      test(m"an argument which is being added masks the expression it follows"):
+        masked(t"compute(n, 2)", t"compute(n, 2, )")
+
+      . assert(_ == List((Form.Expression, t"2, ")))
+
+      test(m"a bracket which is not closed masks the expression it opens"):
+        masked(t"greeting + ", t"greeting + (")
+
+      . assert(_ == List((Form.Expression, t"(\", \"")))
+
+      test(m"a string which is not closed masks the body it is"):
+        masked(t"\"Hello\"", t"\"Hello")
+
+      . assert(_ == List((Form.Body, t"\"Hello")))
+
+      test(m"a statement put into a body, which does not parse, is an insertion"):
+        masked(t"    message\n", t"    foo(\n    message\n")
+
+      . assert(_ == List((Form.Insertion, t"    foo(\n")))
+
+      test(m"a member put between two, which does not parse, is an insertion"):
+        masked(t"  def twice", t"  def broken(x: Int: Int = x\n\n  def twice")
+
+      . assert(_ == List((Form.Insertion, t"  def broken(x: Int: Int = x\n\n")))
+
+      test(m"a definition begun at the end of the text is an insertion"):
+        masked(t"= first\n", t"= first\n\ndef f(\n")
+
+      . assert(_ == List((Form.Insertion, t"\ndef f(\n")))
+
+      val member: Text =
+        t"def greet(name: String: String =\n    val message = greeting + \", \" + name\n    message"
+
+      test(m"a signature which does not parse masks its member"):
+        masked(t"(name: String): String", t"(name: String: String")
+
+      . assert(_ == List((Form.Member, member)))
+
+      test(m"a comment whose end is taken away is masked whole"):
+        masked(t"/* A comment */", t"/* A comment /")
+
+      . assert(_ == List((Form.Insertion, t"/* A comment /")))
+
+      test(m"a comment which is ended early is masked with what then follows it"):
+        masked(t"/* A comment */", t"/* A */ comment */")
+
+      . assert(_ == List((Form.Insertion, t"/* A */ comment */")))
+
+      test(m"a class whose header does not parse is not masked"):
+        masked(t"class Holder(val first", t"class Holder(val first:")
+
+      . assert(_ == Nil)
+
+      test(m"the outline of a text with a mask is of everything outside it"):
+        names(follow(List(ample, swap(ample, t"    message\n", t"    foo(\n    message\n"))))
+
+      . assert(_ == all)
+
+      test(m"a member which is masked is not in the outline, and every other is"):
+        names(follow(List(ample, swap(ample, t"(name: String): String", t"(name: String: String"))))
+
+      . assert(_ == all.filter(_ != t"greet"))
+
+      test(m"without a mask, what follows the fault is lost to the outline"):
+        names(follow(List(unclosed)))
+
+      . assert(_ == List(t"example", t"Greeter", t"greeting", t"greet", t"twice"))
+
+      test(m"a text which has never parsed has no masks"):
+        (follow(List(unclosed)).masks, follow(List(unclosed, both)).masks)
+
+      . assert(_ == (Nil, Nil))
+
+      // A definition typed a key at a time, each text parsed with the parse of the one before:
+      // the damage is one piece, and what is masked at the end is the body which is unfinished.
+      test(m"of a definition typed a key at a time, the body is masked, and its name is known"):
+        val typed: Text = t"  val x = foo(1, "
+
+        val texts: List[Text] = List.from(1 to typed.length).map: count =>
+          swap(ample, t"  def twice", t"${typed.s.substring(0, count).nn}\n\n  def twice")
+
+        val parsed = follow(List(ample) + texts)
+        (masks(parsed), names(parsed).has(t"x"), parsed.basis.lay(0)(_.damage.stdlib.length))
+
+      . assert(_ == (List((Form.Body, t"foo(1, ")), true, 1))
+
+      test(m"two faults, made one after the other, are two masks"):
+        masks(follow(List(ample, unclosed, both)))
+
+      . assert(_ == List((Form.Expression, t"(\", \""), (Form.Body, t"compute(n, 2")))
+
+      test(m"and a third is a third, the two before it keeping theirs"):
+        masks(follow(List(ample, unclosed, both, three)))
+
+      . assert(_.stdlib.map(_(1)) == scala.List(t"(\", \"", t"name +", t"compute(n, 2"))
+
+      test(m"more pieces of damage than a few have no masks"):
+        val fourth = swap(three, t"\"Hello\"", t"\"Hello")
+        val fifth = swap(fourth, t"= first", t"= (first")
+        val parsed = follow(List(ample, unclosed, both, three, fourth, fifth))
+        (parsed.masks, parsed.basis.lay(0)(_.damage.stdlib.length))
+
+      . assert(_ == (Nil, 5))
+
+      // Seventeen brackets, each put in on a line of its own and each parsed: the damage is in
+      // seventeen places, which is one more than are kept apart.
+      test(m"damage in more places than are kept apart is one piece"):
+        def lines(count: Int): List[Text] = List.from(1 to 40).map: line =>
+          val open = if line%2 == 0 && line <= count*2 then t"(" else t""
+          t"val v$line = $open$line\n"
+
+        val parsed = follow(List.from(0 to 17).map(lines(_).join))
+        (parsed.sound, parsed.masks, parsed.basis.lay(0)(_.damage.stdlib.length))
+
+      . assert(_ == (false, Nil, 1))
+
+      test(m"a text which is mended has no masks, and is measured from nothing"):
+        val parsed = follow(List(ample, unclosed, both, unclosed, ample))
+        (parsed.sound, parsed.masks, parsed.basis.absent)
+
+      . assert(_ == (true, Nil, true))
+
+      test(m"what the parser says of a masked text is what it says of the text as it is"):
+        val parsed = follow(List(ample, unclosed, both))
+        (parsed.remarks == parsing.parse(path, parsed.revision).remarks, parsed.remarks.nil)
+
+      . assert(_ == (true, false))
+
+      test(m"the extents about an offset within a mask are the mask, and not what stands for it"):
+        val text = swap(ample, t"compute(n, 2)", t"compute(n, 2, )")
+        val parsed = follow(List(ample, text))
+        val offset = text.s.indexOf("2, )") + 2
+
+        parsing.chains(parsed, List(offset)).stdlib.head.stdlib.take(3).map: extent =>
+          text.s.substring(extent.start, extent.end).nn.tt
+
+      . assert(_ == scala.List(t",", t"2, ", t"compute(n, 2, )"))
+
+      // The body which is masked is the last of its definition, which ends where it does.
+      test(m"a definition whose body is masked reaches, in the outline, to the end of it"):
+        val text = swap(ample, t"compute(n, 2)", t"compute(n, 2")
+        val parsed = follow(List(ample, text))
+
+        parsed.outline.items.filter(_.name == t"twice").map: item =>
+          text.s.substring(item.extent.start, item.extent.end).nn.tt
+
+      . assert(_ == List(t"def twice(n: Int): Int = compute(n, 2"))
+
+      test(m"the only member of a class is masked by a name, since a class may not be empty"):
+        val parsed = follow(List(ample, swap(ample, t"def both: ", t"def both(: ")))
+        (parsed.masks.map(_.form), parsed.masks.map(_.named), names(parsed))
+
+      . assert(_ == (List(Form.Member), List(true), all.filter(_ != t"both")))
+
+      test(m"the extents about every offset of a text are each within the next"):
+        val parsed = parsing.parse(path, Revision(rich, 1))
+
+        List.from(0 to rich.length).filter: offset =>
+          Soak.loose(parsing.chains(parsed, List(offset)).stdlib.head)
+
+      . assert(_ == Nil)
+
+      // Every edit of one character which can be made to the text: a bracket, a brace, a
+      // quote, a letter, a space put in at each offset, and the character at each taken out.
+      // Whatever comes of it is held to what is said of masks (`Soak.faults`); and of the
+      // texts which no longer parse, most are masked.
+      test(m"of every edit of one character, the masks are sound, and most faults are masked"):
+        val before = Revision(ample, 1)
+        val root = parsing.parse(path, before)
+        var broken = 0
+        var covered = 0
+        var wrong: List[Text] = Nil
+        val texts = List(t"(", t")", t"{", t"\"", t"x", t" ", t".", t"=")
+
+        def attempt(edit: Edit): Unit =
+          before.revise(edit, 2).let: after =>
+            val parsed = parsing.parse(path, after, root)
+            if !parsed.sound then broken += 1
+            if !parsed.masks.nil then covered += 1
+
+            Soak.faults(parsing, path, parsed, 7).each: fault =>
+              wrong = t"${edit.start}-${edit.end} '${edit.text}': $fault" :: wrong
+
+        for offset <- 0 to ample.length do
+          texts.each: text => attempt(Edit(offset, offset, text))
+          if offset < ample.length then attempt(Edit(offset, offset + 1, t""))
+
+        (wrong.reverse, broken > 1000, covered*10 > broken*6)
+
+      . assert(_ == (Nil, true, true))
+
+      // Edits made one after another, wherever a rule of chance puts them, each parsed with
+      // the parse of the text before: the damage is added to, piece by piece, and is held each
+      // time to be what differs from the last text which parsed. When there are too many
+      // pieces to mask, the text is put back as it was.
+      test(m"of edits made one after another, the damage and the masks are sound each time"):
+        var seed = 20261230L
+        val root = parsing.parse(path, Revision(ample, 1))
+        var current = root
+        var covered = 0
+        var several = 0
+        var wrong: List[Text] = Nil
+        val texts = List(t"(", t")", t"{", t"\"", t"x", t" ", t".", t"=", t"\n", t"y")
+
+        def chance(bound: Int): Int =
+          seed = seed*6364136223846793005L + 1442695040888963407L
+          ((seed >>> 33)%bound).toInt
+
+        for step <- 1 to 1200 do
+          val length = current.revision.length
+          val offset = chance(length + 1)
+
+          val edit =
+            if chance(3) == 0 && offset < length then Edit(offset, offset + 1, t"")
+            else Edit(offset, offset, texts.stdlib(chance(10)))
+
+          current.revision.revise(edit, step + 1).let: after =>
+            val parsed = parsing.parse(path, after, current)
+            if !parsed.masks.nil then covered += 1
+            if parsed.masks.stdlib.length > 1 then several += 1
+            val faults = Soak.faults(parsing, path, parsed, 11)
+            faults.each: fault => wrong = t"step $step: $fault" :: wrong
+            current = parsed
+
+          if current.basis.lay(false)(_.damage.stdlib.length > Masks.most) then current = root
+
+        (wrong.reverse, covered > 300, several > 50)
+
+      . assert(_ == (Nil, true, true))
+
+    suite(m"Documents"):
+      val parsing: Parsing = Parsing(options).or(panic(m"the compiler refused the options"))
+      val path: Text = t"/example/One.scala"
+      val millisecond: Long = 1000000L
+
+      // A parse of the text a document has, which is said to have taken five milliseconds.
+      def parse(documents: Documents, path: Text): Parsed =
+        val revision = documents.revision(path).or(panic(m"the document is not open"))
+        parsing.parse(path, revision).lasting(5*millisecond)
+
+      // What a step is, as plain values.
+      def show(step: Documents.Step): Text = step match
+        case Documents.Step.Parse(path, revision, _) => t"parse $path ${revision.version}"
+        case Documents.Step.Wait(nanos)              => t"wait ${nanos/millisecond}"
+        case Documents.Step.Idle                     => t"idle"
+
+        case Documents.Step.Carry(path, parsed, edits, revision) =>
+          val made = edits.map { edit => t"${edit.start}-${edit.end}" }.join(t",")
+          t"carry $path ${parsed.version} to ${revision.version} by $made"
+
+        case Documents.Step.Answer(path, parsed, requests) =>
+          t"answer $path ${parsed.version} ${requests.join(t",")}"
+
+      // One document, opened and parsed, at the time nought.
+      def opened(): Documents =
+        val documents = Documents(8)
+        documents.open(path, t"object One\n", 1, 0L)
+        documents.store(path, parse(documents, path))
+        documents
+
+      test(m"a document which is opened is parsed at once"):
+        val documents = Documents(8)
+        documents.open(path, t"object One\n", 1, 0L)
+        show(documents.step(0L))
+
+      . assert(_ == t"parse /example/One.scala 1")
+
+      test(m"a parse of the text a document has is the parse level reached"):
+        val documents = Documents(8)
+        documents.open(path, t"object One\n", 1, 0L)
+        documents.store(path, parse(documents, path))
+
+      . assert(_ == true)
+
+      // What a text which does not parse is measured from (`Masks`).
+      def measured(step: Documents.Step): Text = step match
+        case Documents.Step.Parse(_, revision, previous) =>
+          t"${revision.version} from ${previous.lay(0)(_.version)}"
+
+        case _ =>
+          t"not a parse"
+
+      test(m"a document which is first parsed has no parse to be measured from"):
+        val documents = Documents(8)
+        documents.open(path, t"object One\n", 1, 0L)
+        measured(documents.step(0L))
+
+      . assert(_ == t"1 from 0")
+
+      test(m"a text which is to be parsed is given the last parse there is of its document"):
+        val documents = opened()
+        documents.change(path, List(Edit(7, 10, t"Two")), 2, 100*millisecond)
+        documents.uncarried(path, 2)
+        measured(documents.step(200*millisecond))
+
+      . assert(_ == t"2 from 1")
+
+      test(m"once it is parsed there is nothing to do"):
+        show(opened().step(0L))
+
+      . assert(_ == t"idle")
+
+      test(m"the parse of a text which has changed is to be carried to it, without a pause"):
+        val documents = opened()
+        documents.change(path, List(Edit(7, 10, t"Two")), 2, 100*millisecond)
+        show(documents.step(100*millisecond))
+
+      . assert(_ == t"carry /example/One.scala 1 to 2 by 7-10")
+
+      test(m"a parse is carried through every edit since it, the earliest first"):
+        val documents = opened()
+        documents.change(path, List(Edit(7, 10, t"Two"), Edit(0, 0, t" ")), 2, 100*millisecond)
+        documents.change(path, List(Edit(3, 4, t"")), 3, 101*millisecond)
+        show(documents.step(101*millisecond))
+
+      . assert(_ == t"carry /example/One.scala 1 to 3 by 7-10,0-0,3-4")
+
+      test(m"a parse which is carried is the level reached, and nothing is left to do"):
+        val documents = Documents(8)
+        documents.open(path, t"object One:\n  val one = 1 // one\n", 1, 0L)
+        documents.store(path, parse(documents, path))
+        documents.change(path, List(Edit(30, 30, t"s")), 2, 100*millisecond)
+
+        val reached = documents.step(100*millisecond) match
+          case Documents.Step.Carry(path, parsed, edits, revision) =>
+            parsing.carry(parsed, edits, revision).lay(false)(documents.store(path, _))
+
+          case _ =>
+            false
+
+        (reached, show(documents.step(100*millisecond)), documents.parses, documents.carries)
+
+      . assert(_ == (true, t"idle", 1L, 1L))
+
+      test(m"a text which has had more edits than are kept is parsed, and not carried"):
+        val documents = opened()
+        val edits = List.from(1 to 17).map: index => Edit(7, 10, t"Two")
+        documents.change(path, edits, 2, 100*millisecond)
+        show(documents.step(100*millisecond))
+
+      . assert(_ == t"wait 5")
+
+      test(m"once a parse could not be carried, it is not tried again for a later text"):
+        val documents = opened()
+        documents.change(path, List(Edit(7, 10, t"Two")), 2, 100*millisecond)
+        documents.uncarried(path, 2)
+        documents.change(path, List(Edit(7, 10, t"Six")), 3, 101*millisecond)
+        show(documents.step(101*millisecond))
+
+      . assert(_ == t"wait 5")
+
+      test(m"a changed text which is not carried waits for a pause as long as its last parse"):
+        val documents = opened()
+        documents.change(path, List(Edit(7, 10, t"Two")), 2, 100*millisecond)
+        documents.uncarried(path, 2)
+        List(100, 103, 105).map: time => show(documents.step(time*millisecond))
+
+      . assert(_ == List(t"wait 5", t"wait 2", t"parse /example/One.scala 2"))
+
+      test(m"a pause is counted from the last change, and only the newest text is parsed"):
+        val documents = opened()
+        documents.change(path, List(Edit(7, 10, t"Two")), 2, 100*millisecond)
+        documents.change(path, List(Edit(7, 10, t"Three")), 3, 104*millisecond)
+        documents.uncarried(path, 3)
+        List(105, 109).map: time => show(documents.step(time*millisecond))
+
+      . assert(_ == List(t"wait 4", t"parse /example/One.scala 3"))
+
+      test(m"a parse of a text which has since changed is not the level reached, and is carried"):
+        val documents = opened()
+        documents.change(path, List(Edit(7, 10, t"Two")), 2, 100*millisecond)
+        val parsed = parse(documents, path)
+        documents.change(path, List(Edit(7, 10, t"Three")), 3, 106*millisecond)
+        (documents.store(path, parsed), show(documents.step(111*millisecond)))
+
+      . assert(_ == (false, t"carry /example/One.scala 2 to 3 by 7-10"))
+
+      test(m"the edits of a change which are not of the text Fever has are refused"):
+        opened().change(path, List(Edit(40, 50, t"x")), 2, 0L)
+
+      . assert(_ == false)
+
+      test(m"a document whose text is sent again is parsed again"):
+        val documents = opened()
+        documents.open(path, t"object Mended\n", 5, 200*millisecond)
+        show(documents.step(200*millisecond))
+
+      . assert(_ == t"parse /example/One.scala 5")
+
+      test(m"a change to a document which is not open is refused"):
+        Documents(8).change(path, Nil, 2, 0L)
+
+      . assert(_ == false)
+
+      test(m"a fresh request does not wait for the pause, and is answered from the newest text"):
+        val documents = opened()
+        documents.change(path, List(Edit(7, 10, t"Two")), 2, 100*millisecond)
+        documents.request(path, t"q1", true)
+        documents.uncarried(path, 2)
+        val first = show(documents.step(100*millisecond))
+        documents.store(path, parse(documents, path))
+        List(first, show(documents.step(100*millisecond)), show(documents.step(100*millisecond)))
+
+      . assert(_ == List(t"parse /example/One.scala 2", t"answer /example/One.scala 2 q1", t"idle"))
+
+      test(m"a settled request is answered at once from the last parse, whatever has changed"):
+        val documents = opened()
+        documents.change(path, List(Edit(7, 10, t"Two")), 2, 100*millisecond)
+        documents.request(path, t"q1", false)
+        documents.request(path, t"q2", false)
+        show(documents.step(100*millisecond))
+
+      . assert(_ == t"answer /example/One.scala 1 q1,q2")
+
+      test(m"a request about a document which is not open is refused"):
+        Documents(8).request(path, t"q1", true)
+
+      . assert(_ == false)
+
+      test(m"a request which is withdrawn is not answered"):
+        val documents = opened()
+        documents.change(path, List(Edit(7, 10, t"Two")), 2, 100*millisecond)
+        documents.request(path, t"q1", true)
+        val withdrawn = documents.withdraw(t"q1")
+        documents.uncarried(path, 2)
+        (withdrawn, documents.withdraw(t"q1"), show(documents.step(100*millisecond)))
+
+      . assert(_ == (true, false, t"wait 5"))
+
+      test(m"closing a document returns the requests which were waiting on it"):
+        val documents = opened()
+        documents.change(path, List(Edit(7, 10, t"Two")), 2, 100*millisecond)
+        documents.request(path, t"q1", true)
+        (documents.close(path), documents.size, show(documents.step(100*millisecond)))
+
+      . assert(_ == (List(t"q1"), 0, t"idle"))
+
+      test(m"no more parses are held than may be, and the least recently used gives its up"):
+        val documents = Documents(2)
+        val paths = List(t"/example/A.scala", t"/example/B.scala", t"/example/C.scala")
+
+        paths.each: path =>
+          documents.open(path, t"object Thing\n", 1, 0L)
+          documents.store(path, parse(documents, path))
+
+        (documents.size, documents.held, paths.map(documents.parsed(_).present))
+
+      . assert(_ == (3, 2, List(false, true, true)))
+
+      test(m"a document whose parse was given up is not parsed again until it is asked about"):
+        val documents = Documents(1)
+        val other = t"/example/Other.scala"
+        documents.open(path, t"object One\n", 1, 0L)
+        documents.store(path, parse(documents, path))
+        documents.open(other, t"object Other\n", 1, 0L)
+        documents.store(other, parse(documents, other))
+        val idle = show(documents.step(0L))
+        documents.request(path, t"q1", false)
+        (idle, show(documents.step(0L)))
+
+      . assert(_ == (t"idle", t"parse /example/One.scala 1"))
+
+    suite(m"The parser's thread"):
+      val path: Text = t"/example/One.scala"
+      val seconds = java.util.concurrent.TimeUnit.SECONDS
+
+      // A workspace's documents and its parser's thread, whose listener writes down, in
+      // order, what it is told; and the first of those not yet read, waited for.
+      class Bench():
+        val events: java.util.concurrent.LinkedBlockingQueue[Text] =
+          java.util.concurrent.LinkedBlockingQueue()
+
+        val parsing: Parsing = Parsing(options).or(panic(m"the compiler refused the options"))
+        val documents: Documents = Documents(8)
+
+        val listener: ParseLoop.Listener = new ParseLoop.Listener:
+          def reached(path: Text, parsed: Parsed, current: Boolean): Unit =
+            events.put(t"reached ${parsed.version} $current")
+
+          def answer(path: Text, parsed: Parsed, request: Text): Unit =
+            val thread: Text = Thread.currentThread.nn.getName.nn.tt
+            val chain = parsing.chains(parsed, List(7)).head.or(Nil)
+            events.put(t"answer $request ${parsed.version} ${chain.size} on $thread")
+
+          def failed(path: Text, request: Text, reason: Text): Unit =
+            events.put(t"failed $request")
+
+        val loop: ParseLoop =
+          ParseLoop(t"parser", parsing, documents, () => java.lang.System.nanoTime, listener)
+
+        def next(): Text = Optional(events.poll(20, seconds)).or(t"nothing in twenty seconds")
+        def now: Long = java.lang.System.nanoTime
+
+      test(m"a document which is opened is parsed, on the parser's thread, and the level told"):
+        val bench = Bench()
+        bench.documents.open(path, t"object One\n", 1, bench.now)
+        val event = bench.next()
+        bench.loop.close()
+        event
+
+      . assert(_ == t"reached 1 true")
+
+      test(m"a request is answered on the parser's thread, from the newest text"):
+        val bench = Bench()
+        bench.documents.open(path, t"object One\n", 1, bench.now)
+        bench.next()
+        bench.documents.change(path, List(Edit(7, 10, t"Two")), 2, bench.now)
+        bench.documents.request(path, t"q1", true)
+        val events = List(bench.next(), bench.next())
+        bench.loop.close()
+        events
+
+      . assert(_ == List(t"reached 2 true", t"answer q1 2 3 on parser"))
+
+      test(m"of many changes made quickly the last is parsed, and not each of them"):
+        val bench = Bench()
+
+        val body =
+          List.from(1 to 400).map: index => t"  def method$index(x: Int): Int = x + $index\n"
+
+        bench.documents.open(path, t"object One:\n" + body.join, 1, bench.now)
+        bench.next()
+
+        for version <- 2 to 601 do
+          bench.documents.change(path, List(Edit(7, 10, t"One")), version, bench.now)
+
+        var parses = 0
+        var last = t""
+
+        while last != t"reached 601 true" && last != t"nothing in twenty seconds" do
+          last = bench.next()
+          parses += 1
+
+        bench.loop.close()
+        (last, parses < 600, bench.parsing.remembered)
+
+      . assert(_ == (t"reached 601 true", true, 0))
+
+      test(m"a change which cannot change the tree is carried on the parser's thread, not parsed"):
+        val bench = Bench()
+        bench.documents.open(path, t"object One:\n  val one = 1 // one\n", 1, bench.now)
+        val opened = bench.next()
+        bench.documents.change(path, List(Edit(30, 30, t"s")), 2, bench.now)
+        val changed = bench.next()
+        val counts = (bench.documents.parses, bench.documents.carries)
+        bench.loop.close()
+        (opened, changed, counts)
+
+      . assert(_ == (t"reached 1 true", t"reached 2 true", (1L, 1L)))
+
+      test(m"a change which may change the tree is parsed, once it is found that it may"):
+        val bench = Bench()
+        bench.documents.open(path, t"object One:\n  val one = 1 // one\n", 1, bench.now)
+        val opened = bench.next()
+        bench.documents.change(path, List(Edit(24, 24, t" + 1")), 2, bench.now)
+        val changed = bench.next()
+        val counts = (bench.documents.parses, bench.documents.carries)
+        bench.loop.close()
+        (opened, changed, counts)
+
+      . assert(_ == (t"reached 1 true", t"reached 2 true", (2L, 0L)))
+
+      test(m"closing ends the thread"):
+        val bench = Bench()
+        bench.loop.close()
+        var waited = 0
+
+        while bench.loop.alive && waited < 200 do
+          Thread.sleep(10)
+          waited += 1
+
+        bench.loop.alive
+
+      . assert(_ == false)
+
+    suite(m"The typer's agenda"):
+      val one: Text = t"/example/One.scala"
+      val two: Text = t"/example/Two.scala"
+      val ms: Long = 1000000L
+      val pace: Agenda.Pace = Agenda.Pace(150*ms, 2000*ms, 60000*ms, 3000*ms)
+
+      def brief(path: Text): Text = if path == one then t"One" else t"Two"
+
+      // What a turn is, and what a watch is, as plain values.
+      def show(turn: Agenda.Turn): Text = turn match
+        case Agenda.Turn.Renew        => t"renew"
+        case Agenda.Turn.Reread(file) => t"reread ${brief(file)}"
+        case Agenda.Turn.Wait(nanos)  => t"wait ${nanos/ms}"
+        case Agenda.Turn.Idle         => t"idle"
+
+        case Agenda.Turn.Type(path, version, cause) =>
+          t"type ${brief(path)} $version ${cause.toString.tt}"
+
+        case Agenda.Turn.Answer(path, version, requests) =>
+          t"answer ${brief(path)} $version ${requests.join(t",")}"
+
+      def watched(watch: Agenda.Watch): Text = watch match
+        case Agenda.Watch.Stuck       => t"stuck"
+        case Agenda.Watch.Wait(nanos) => t"wait ${nanos/ms}"
+        case Agenda.Watch.Idle        => t"idle"
+
+      // An agenda, and how many times it has told a run to stop.
+      class Desk():
+        val stops: java.util.concurrent.atomic.AtomicInteger =
+          java.util.concurrent.atomic.AtomicInteger(0)
+
+        val agenda: Agenda = Agenda(pace, () => { stops.incrementAndGet(); () })
+
+        // A run of the text a document has, begun and finished at once.
+        def run(path: Text, version: Int, took: Long = 5*ms, masked: Boolean = false): Boolean =
+          agenda.finish(agenda.begin(path, version, Agenda.Cause.Background, 0L), masked, took)
+
+      // One document, opened and typed, at the time nought.
+      def typed(took: Long = 5*ms): Desk =
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.run(one, 1, took)
+        desk
+
+      test(m"a document which is opened is typed in the background, at once"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        show(desk.agenda.step(0L))
+
+      . assert(_ == t"type One 1 Background")
+
+      test(m"nothing else is begun while a run is in progress"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.open(two, 1, 0L)
+        desk.agenda.begin(one, 1, Agenda.Cause.Background, 0L)
+        show(desk.agenda.step(0L))
+
+      . assert(_ == t"idle")
+
+      test(m"a run of the text a document has is the typer level reached"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.run(one, 1)
+
+      . assert(_ == true)
+
+      test(m"a run of a text which has been replaced is not"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        val id = desk.agenda.begin(one, 1, Agenda.Cause.Background, 0L)
+        desk.agenda.change(one, 2, 10*ms)
+        desk.agenda.finish(id, false, 5*ms)
+
+      . assert(_ == false)
+
+      test(m"a text replaced while it is typed stops the run, once"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.begin(one, 1, Agenda.Cause.Background, 0L)
+        desk.agenda.change(one, 2, 10*ms)
+        desk.agenda.change(one, 3, 20*ms)
+        desk.stops.get
+
+      . assert(_ == 1)
+
+      test(m"a text which has changed is typed after the pause"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 1000*ms)
+        List(show(desk.agenda.step(1000*ms)), show(desk.agenda.step(1150*ms)))
+
+      . assert(_ == List(t"wait 150", t"type One 2 Edited"))
+
+      test(m"the pause is a quarter of the last run, if that is longer"):
+        val desk = typed(2000*ms)
+        desk.agenda.change(one, 2, 10000*ms)
+        show(desk.agenda.step(10000*ms))
+
+      . assert(_ == t"wait 500")
+
+      test(m"of edits made faster than they are typed, one run is made at a time, of the newest"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 1000*ms)
+        val id = desk.agenda.begin(one, 2, Agenda.Cause.Edited, 1150*ms)
+        desk.agenda.change(one, 3, 1200*ms)
+        desk.agenda.change(one, 4, 1210*ms)
+        val during = show(desk.agenda.step(1300*ms))
+        desk.agenda.abandoned(id)
+        List(during, show(desk.agenda.step(1300*ms)), show(desk.agenda.step(1360*ms)))
+
+      . assert(_ == List(t"idle", t"wait 60", t"type One 4 Edited"))
+
+      test(m"a fresh request has its document typed at once, with no pause"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 1000*ms)
+        desk.agenda.request(one, t"q1", true, 1000*ms)
+        show(desk.agenda.step(1000*ms))
+
+      . assert(_ == t"type One 2 Asked")
+
+      test(m"and is answered once that run has finished"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 1000*ms)
+        desk.agenda.request(one, t"q1", true, 1000*ms)
+        desk.agenda.finish(desk.agenda.begin(one, 2, Agenda.Cause.Asked, 1000*ms), false, 5*ms)
+        show(desk.agenda.step(1005*ms))
+
+      . assert(_ == t"answer One 2 q1")
+
+      test(m"a fresh request about a text already typed is answered at once"):
+        val desk = typed()
+        desk.agenda.request(one, t"q1", true, 0L)
+        show(desk.agenda.step(0L))
+
+      . assert(_ == t"answer One 1 q1")
+
+      test(m"a settled request is answered from the last run, though the text is newer"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 1000*ms)
+        desk.agenda.request(one, t"q1", false, 1000*ms)
+        show(desk.agenda.step(1000*ms))
+
+      . assert(_ == t"answer One 1 q1")
+
+      test(m"a settled request about a document never typed has it typed at once"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.request(one, t"q1", false, 0L)
+        show(desk.agenda.step(0L))
+
+      . assert(_ == t"type One 1 Asked")
+
+      test(m"requests are answered before anything is typed, in the order they were made"):
+        val desk = typed()
+        desk.agenda.open(two, 1, 0L)
+        desk.agenda.request(one, t"q1", false, 0L)
+        desk.agenda.request(one, t"q2", false, 0L)
+        show(desk.agenda.step(0L))
+
+      . assert(_ == t"answer One 1 q1,q2")
+
+      test(m"a request does not stop a background run, which would have to be made again"):
+        val desk = typed()
+        desk.agenda.open(two, 1, 0L)
+        desk.agenda.begin(two, 1, Agenda.Cause.Background, 0L)
+        desk.agenda.request(one, t"q1", true, 0L)
+        desk.stops.get
+
+      . assert(_ == 0)
+
+      test(m"nor the run of a document which was edited"):
+        val desk = typed()
+        desk.agenda.open(two, 1, 0L)
+        desk.run(two, 1)
+        desk.agenda.change(two, 2, 1000*ms)
+        desk.agenda.begin(two, 2, Agenda.Cause.Edited, 1150*ms)
+        desk.agenda.request(one, t"q1", true, 1200*ms)
+        desk.stops.get
+
+      . assert(_ == 0)
+
+      test(m"a document's pause passing does not stop a background run either"):
+        val desk = typed()
+        desk.agenda.open(two, 1, 0L)
+        desk.agenda.change(one, 2, 1000*ms)
+        desk.agenda.begin(two, 1, Agenda.Cause.Background, 1000*ms)
+        val after = watched(desk.agenda.watch(1150*ms))
+        (after, desk.stops.get)
+
+      . assert(_ == (t"wait 59850", 0))
+
+      test(m"nothing is begun in the background until no text has changed for the pause"):
+        val desk = typed()
+        desk.agenda.open(two, 1, 0L)
+        desk.run(two, 1)
+        desk.agenda.stale(List(two))
+        desk.agenda.change(one, 2, 1000*ms)
+        val during = show(desk.agenda.step(1100*ms))
+        desk.agenda.finish(desk.agenda.begin(one, 2, Agenda.Cause.Edited, 1150*ms), false, 5*ms)
+        (during, show(desk.agenda.step(1150*ms)))
+
+      . assert(_ == (t"wait 50", t"type Two 1 Background"))
+
+      test(m"of the documents not yet typed, the most recently used is typed first"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.open(two, 1, 0L)
+        show(desk.agenda.step(0L))
+
+      . assert(_ == t"type Two 1 Background")
+
+      test(m"a stale document is typed again, in the background"):
+        val desk = typed()
+        desk.agenda.stale(List(one))
+        show(desk.agenda.step(0L))
+
+      . assert(_ == t"type One 1 Background")
+
+      test(m"and nothing is answered from what was typed of it before"):
+        val desk = typed()
+        desk.agenda.stale(List(one))
+        desk.agenda.request(one, t"q1", false, 0L)
+        show(desk.agenda.step(0L))
+
+      . assert(_ == t"type One 1 Asked")
+
+      test(m"a document typed with masks is typed whole after the longer pause"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.run(one, 1, masked = true)
+        List(show(desk.agenda.step(0L)), show(desk.agenda.step(2000*ms)))
+
+      . assert(_ == List(t"wait 2000", t"type One 1 Whole"))
+
+      test(m"and not again at the same version"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.run(one, 1, masked = true)
+        desk.agenda.finish(desk.agenda.begin(one, 1, Agenda.Cause.Whole, 2000*ms), true, 5*ms)
+        show(desk.agenda.step(5000*ms))
+
+      . assert(_ == t"idle")
+
+      test(m"a run which throws has the driver made again, and what waited for it returned"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.request(one, t"q1", true, 0L)
+        val first = desk.agenda.fail(desk.agenda.begin(one, 1, Agenda.Cause.Asked, 0L))
+        val renew = show(desk.agenda.step(0L))
+        desk.agenda.renewed()
+        val again = show(desk.agenda.step(0L))
+        val second = desk.agenda.fail(desk.agenda.begin(one, 1, Agenda.Cause.Asked, 0L))
+        (first.absent, renew, again, second.or(Nil), show(desk.agenda.step(0L)))
+
+      . assert(_ == (true, t"renew", t"type One 1 Asked", List(t"q1"), t"renew"))
+
+      test(m"and its text is not tried a third time until it changes"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.fail(desk.agenda.begin(one, 1, Agenda.Cause.Background, 0L))
+        desk.agenda.renewed()
+        desk.agenda.fail(desk.agenda.begin(one, 1, Agenda.Cause.Background, 0L))
+        desk.agenda.renewed()
+        val before = show(desk.agenda.step(0L))
+        desk.agenda.change(one, 2, 1000*ms)
+        List(before, show(desk.agenda.step(1000*ms)), show(desk.agenda.step(1150*ms)))
+
+      . assert(_ == List(t"idle", t"wait 150", t"type One 2 Background"))
+
+      test(m"a new driver has typed nothing, and every document is typed again"):
+        val desk = typed()
+        desk.agenda.open(two, 1, 0L)
+        desk.run(two, 1)
+        val before = show(desk.agenda.step(0L))
+        desk.agenda.renewed()
+        List(before, show(desk.agenda.step(0L)))
+
+      . assert(_ == List(t"idle", t"type Two 1 Background"))
+
+      test(m"a document which is closed has its run stopped, and its requests returned"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.request(one, t"q1", true, 0L)
+        desk.agenda.begin(one, 1, Agenda.Cause.Asked, 0L)
+        (desk.agenda.close(one, 0L), desk.stops.get)
+
+      . assert(_ == (List(t"q1"), 1))
+
+      test(m"a request which is withdrawn is not answered"):
+        val desk = typed()
+        desk.agenda.request(one, t"q1", false, 0L)
+        (desk.agenda.withdraw(t"q1"), show(desk.agenda.step(0L)))
+
+      . assert(_ == (true, t"idle"))
+
+      test(m"a run which is not back three seconds after it was stopped is stuck"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.begin(one, 1, Agenda.Cause.Background, 0L)
+        desk.agenda.change(one, 2, 100*ms)
+        List(watched(desk.agenda.watch(3099*ms)), watched(desk.agenda.watch(3100*ms)))
+
+      . assert(_ == List(t"wait 1", t"stuck"))
+
+      test(m"a run which has gone on for a minute is stopped"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.begin(one, 1, Agenda.Cause.Background, 0L)
+        val before = watched(desk.agenda.watch(59999*ms))
+        (before, watched(desk.agenda.watch(60000*ms)), desk.stops.get)
+
+      . assert(_ == (t"wait 1", t"wait 3000", 1))
+
+      test(m"the end of a run which was given up for stuck is not the end of the next"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        val id = desk.agenda.begin(one, 1, Agenda.Cause.Background, 0L)
+        desk.agenda.change(one, 2, 100*ms)
+        desk.agenda.renewed()
+        desk.agenda.begin(one, 2, Agenda.Cause.Background, 4000*ms)
+        (desk.agenda.finish(id, false, 5*ms), desk.agenda.busy)
+
+      . assert(_ == (false, true))
+
+      test(m"nothing is held for a document which is closed"):
+        val desk = typed()
+        desk.agenda.request(one, t"q1", true, 0L)
+        desk.agenda.close(one, 0L)
+        (desk.agenda.size, desk.agenda.awaited)
+
+      . assert(_ == (0, 0))
+
+      test(m"nothing is due when every document is typed"):
+        val desk = typed()
+        show(desk.agenda.step(0L))
+
+      . assert(_ == t"idle")
+
+      test(m"a text which cannot be typed is not tried again, and the driver is kept"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.request(one, t"q1", true, 0L)
+        val waiting = desk.agenda.skip(desk.agenda.begin(one, 1, Agenda.Cause.Asked, 0L))
+        (waiting, show(desk.agenda.step(0L)))
+
+      . assert(_ == (List(t"q1"), t"idle"))
+
+      test(m"it is tried again when the parser has said more of it, and when it changes"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.skip(desk.agenda.begin(one, 1, Agenda.Cause.Background, 0L))
+        desk.agenda.retry(one, 1)
+        val retried = show(desk.agenda.step(0L))
+        desk.agenda.skip(desk.agenda.begin(one, 1, Agenda.Cause.Background, 0L))
+        desk.agenda.change(one, 2, 0L)
+        List(retried, show(desk.agenda.step(150*ms)))
+
+      . assert(_ == List(t"type One 1 Background", t"type One 2 Background"))
+
+      test(m"a document typed again after a text which could not be is typed from the last"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 0L)
+        desk.agenda.skip(desk.agenda.begin(one, 2, Agenda.Cause.Edited, 200*ms))
+        desk.agenda.request(one, t"q1", false, 200*ms)
+        show(desk.agenda.step(200*ms))
+
+      . assert(_ == t"answer One 1 q1")
+
+      test(m"a source to be read again is read before anything is typed in the background"):
+        val desk = Desk()
+        desk.agenda.open(one, 1, 0L)
+        desk.agenda.reread(two)
+        desk.agenda.reread(two)
+        val steps: List[Text] = List(show(desk.agenda.step(0L)), show(desk.agenda.step(0L)))
+        steps + List(desk.agenda.pending.toString.tt)
+
+      . assert(_ == List(t"reread Two", t"type One 1 Background", t"0"))
+
+      test(m"and after a document which was edited or asked about"):
+        val desk = typed()
+        desk.agenda.reread(two)
+        desk.agenda.request(one, t"q1", true, 0L)
+        desk.agenda.change(one, 2, 0L)
+        val first = show(desk.agenda.step(0L))
+        desk.run(one, 2)
+        List(first, show(desk.agenda.step(0L)), show(desk.agenda.step(0L)))
+
+      . assert(_ == List(t"type One 2 Asked", t"answer One 2 q1", t"reread Two"))
+
+      test(m"what every document may refer to having changed, each but its source is stale"):
+        val desk = typed()
+        desk.agenda.open(two, 1, 0L)
+        desk.run(two, 1)
+        desk.agenda.disturb(two)
+        val first = show(desk.agenda.step(0L))
+        desk.run(one, 1)
+        List(first, show(desk.agenda.step(0L)))
+
+      . assert(_ == List(t"type One 1 Background", t"idle"))
+
+      test(m"a new driver which is asked for stops the run there is, and is made next"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 0L)
+        val id = desk.agenda.begin(one, 2, Agenda.Cause.Edited, 200*ms)
+        desk.agenda.renew(200*ms)
+        val stops = desk.stops.get
+        desk.agenda.abandoned(id)
+        val next = show(desk.agenda.step(200*ms))
+        desk.agenda.renewed()
+        (stops, next, show(desk.agenda.step(200*ms)))
+
+      . assert(_ == (1, t"renew", t"type One 2 Background"))
+
+    suite(m"The typer's thread"):
+      val one: Text = t"/example/One.scala"
+      val ms: Long = 1000000L
+      val seconds = java.util.concurrent.TimeUnit.SECONDS
+
+      // A typist which is a script, an agenda and the typer's thread, whose listener writes
+      // down, in order, what it is told. A run of a text which says `slow` does not return
+      // until it is told to stop; of one which says `stuck`, not until the rig is done with;
+      // and of one which says `throw`, throws.
+      class Rig():
+        val events: java.util.concurrent.LinkedBlockingQueue[Text] =
+          java.util.concurrent.LinkedBlockingQueue()
+
+        val texts: java.util.concurrent.ConcurrentHashMap[Text, Revision] =
+          java.util.concurrent.ConcurrentHashMap()
+
+        val stopped: java.util.concurrent.Semaphore = java.util.concurrent.Semaphore(0)
+        val released: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(1)
+
+        val typist: TypeLoop.Typist = new TypeLoop.Typist:
+          def run(path: Text, revision: Revision, whole: Boolean): TypeLoop.Ending =
+            val thread: Text = Thread.currentThread.nn.getName.nn.tt
+            events.put(t"run ${revision.version} on $thread")
+
+            if revision.text.contains(t"throw") then throw RuntimeException("thrown")
+            else if revision.text.contains(t"stuck") then
+              released.await()
+              TypeLoop.Ending.Cancelled
+            else if revision.text.contains(t"slow") then
+              stopped.acquire()
+              TypeLoop.Ending.Cancelled
+            else
+              TypeLoop.Ending.Finished(false)
+
+          def cancel(): Unit = stopped.release()
+          def renew(): Unit = events.put(t"renew")
+
+        val listener: TypeLoop.Listener = new TypeLoop.Listener:
+          def reached(path: Text, version: Int, current: Boolean): Unit =
+            events.put(t"reached $version $current")
+
+          def answer(path: Text, version: Int, request: Text): Unit =
+            events.put(t"answer $request $version")
+
+          def failed(path: Text, request: Text, reason: Text): Unit =
+            val place: Int = reason.s.indexOf(" [")
+            val said: String = if place < 0 then reason.s else reason.s.substring(0, place).nn
+            events.put(t"failed $request $said")
+
+          def stuck(): Unit = events.put(t"stuck")
+
+        val agenda: Agenda =
+          Agenda(Agenda.Pace(0L, 0L, 60000*ms, 20*ms), () => typist.cancel())
+
+        val loop: TypeLoop =
+          TypeLoop
+            ( t"typer", agenda, typist, path => Optional(texts.get(path)),
+              () => java.lang.System.nanoTime, listener )
+
+        def now: Long = java.lang.System.nanoTime
+        def next(): Text = Optional(events.poll(20, seconds)).or(t"nothing in twenty seconds")
+
+        def open(text: Text, version: Int): Unit =
+          texts.put(one, Revision(text, version))
+          agenda.open(one, version, now)
+
+        def change(text: Text, version: Int): Unit =
+          texts.put(one, Revision(text, version))
+          agenda.change(one, version, now)
+
+        def close(): Unit =
+          released.countDown()
+          loop.close()
+
+      test(m"a document which is opened is typed, on the typer's thread, and the level told"):
+        val rig = Rig()
+        rig.open(t"object One\n", 1)
+        val events = List(rig.next(), rig.next())
+        rig.close()
+        events
+
+      . assert(_ == List(t"run 1 on typer", t"reached 1 true"))
+
+      test(m"a request is answered from a run of the newest text"):
+        val rig = Rig()
+        rig.open(t"object One\n", 1)
+        rig.next()
+        rig.next()
+        rig.change(t"object Two\n", 2)
+        rig.agenda.request(one, t"q1", true, rig.now)
+        var events: List[Text] = Nil
+
+        while !events.has(t"answer q1 2") && !events.has(t"nothing in twenty seconds")
+        do events = events + List(rig.next())
+
+        rig.close()
+        events.filter(_ != t"run 2 on typer")
+
+      . assert(_ == List(t"reached 2 true", t"answer q1 2"))
+
+      test(m"a text replaced while it is typed stops the run, and the newest is typed"):
+        val rig = Rig()
+        rig.open(t"object One // slow\n", 1)
+        val first = rig.next()
+        rig.change(t"object Two\n", 2)
+        val events = List(first, rig.next(), rig.next())
+        rig.close()
+        events
+
+      . assert(_ == List(t"run 1 on typer", t"run 2 on typer", t"reached 2 true"))
+
+      test(m"a run which throws is tried in a new driver, and what waited for it then told"):
+        val rig = Rig()
+        rig.texts.put(one, Revision(t"object One // throw\n", 1))
+        rig.agenda.open(one, 1, rig.now)
+        rig.agenda.request(one, t"q1", true, rig.now)
+        var events: List[Text] = Nil
+
+        def renewed: Int = events.filter(_ == t"renew").stdlib.length
+
+        while renewed < 2 && !events.has(t"nothing in twenty seconds")
+        do events = events + List(rig.next())
+
+        rig.close()
+        events.filter(_ != t"run 1 on typer")
+
+      . assert(_ == List(t"renew", t"failed q1 java.lang.RuntimeException: thrown", t"renew"))
+
+      test(m"a run which does not come back when it is stopped is said to be stuck"):
+        val rig = Rig()
+        rig.open(t"object One // stuck\n", 1)
+        val first = rig.next()
+        rig.change(t"object Two\n", 2)
+        val events = List(first, rig.next())
+        rig.loop.retire()
+        rig.close()
+        events
+
+      . assert(_ == List(t"run 1 on typer", t"stuck"))
+
+      test(m"closing ends the typer's thread"):
+        val rig = Rig()
+        rig.close()
+        var waited = 0
+
+        while rig.loop.alive && waited < 200 do
+          Thread.sleep(10)
+          waited += 1
+
+        rig.loop.alive
+
+      . assert(_ == false)
+
+    suite(m"The module's sources"):
+      val parsing: Parsing = Parsing(options).or(panic(m"the compiler refused the options"))
+
+      val directory: Text =
+        java.nio.file.Files.createTempDirectory("fever-sources").nn.toString.tt
+
+      def file(name: Text): Text = t"$directory/$name.scala"
+
+      // A source as it is on the disk.
+      def write(name: Text, text: Text): Text =
+        java.nio.file.Files.writeString(java.nio.file.Path.of(file(name).s), text.s)
+        file(name)
+
+      // What a text puts at the top of each package, by Fever's outline of it.
+      def tops(text: Text): List[Sources.Top] =
+        Sources.tops(parsing.parse(t"/example/Any.scala", Revision(text, 1)).outline)
+
+      def show(tops: List[Sources.Top]): List[Text] =
+        tops.map: top => t"${top.pack}:${top.name}:${if top.term then t"term" else t"type"}"
+
+      // A driver over the sources, and the first line of each error it has of a text. The
+      // driver is reached by reflection: to name `InteractiveDriver` in a source which is
+      // capture-checked stops Proscala 1.13.1 (a cyclic reference involving `Run`).
+      class Typer(sources: Sources):
+        private val kind: Class[?] =
+          Class.forName("dotty.tools.dotc.interactive.InteractiveDriver").nn
+
+        private val driver: AnyRef =
+          val stated: List[Text] =
+            options + List(t"-color:never", t"-Ylogical-package-loading", t"-sourcepath", directory)
+
+          val late: AnyRef = kind.getMethod("$lessinit$greater$default$4").nn.invoke(null).nn
+
+          Universal.cast[AnyRef]:
+            kind.getConstructors.nn.head.nn
+            . newInstance(stated.map(_.s).stdlib, sources.cached, java.lang.Boolean.TRUE, late)
+
+        def uri(path: Text): java.net.URI = java.nio.file.Path.of(path.s).nn.toUri.nn
+
+        def errors(path: Text, text: Text): List[Text] =
+          val compile = kind.getMethod("compile", classOf[java.net.URI], classOf[String]).nn
+
+          compile.invoke(driver, uri(path), text.s) match
+            case outcome: scala.Product if outcome.productPrefix == "Finished" =>
+              val diagnostics =
+                Universal.cast[scala.List[dotty.tools.dotc.reporting.Diagnostic]]:
+                  outcome.productElement(0)
+
+              val failing: Int = dotty.tools.dotc.interfaces.Diagnostic.ERROR
+              val errors = diagnostics.filter(_.level == failing)
+              List.from(errors.map { diagnostic => diagnostic.message.linesIterator.next().tt })
+
+            case _ =>
+              List(t"the run did not finish")
+
+        def close(path: Text): Unit =
+          kind.getMethod("close", classOf[java.net.URI]).nn.invoke(driver, uri(path))
+
+      val first: Text = t"package p\nobject A:\n  def a: Int = 1\n"
+      val more: Text = t"package p\nobject A:\n  def a: Int = 1\n  def extra: Int = 2\n"
+      val second: Text = t"package p\nobject A:\n  def a: Int = 1\nobject Also\n"
+      val moved: Text = t"package q\nobject A:\n  def a: Int = 1\n"
+      val user: Text = t"package p\nobject B:\n  def b: Int = A.a\n"
+      val wanting: Text = t"package p\nobject B:\n  def b: Int = A.extra\n"
+
+      test(m"what a source puts at the top of each package is known from its outline"):
+        val nested = t"package c:\n  def three: Int = 3\n  type Four = Int\n"
+        show(tops(t"package a.b\nobject One\nclass Two\n$nested"))
+
+      . assert(_ == List(t"a.b:One:term", t"a.b:Two:type", t"a.b.c:three:term", t"a.b.c:Four:type"))
+
+      test(m"a source with no package clause is of the package with no name"):
+        show(tops(t"object Bare:\n  def inner: Int = 1\n"))
+
+      . assert(_ == List(t":Bare:term"))
+
+      test(m"a source which is not open is read through the package, from its file"):
+        val sources = Sources()
+        sources.disk(write(t"A1", first), tops(first))
+        Typer(sources).errors(file(t"B1"), user)
+
+      . assert(_ == Nil)
+
+      test(m"a document which is open is read from its buffer, and not from its file"):
+        val sources = Sources()
+        sources.disk(write(t"A2", first), tops(first))
+        val before = Typer(sources).errors(file(t"B2"), wanting).stdlib.length
+        sources.open(file(t"A2"), more, tops(more))
+        (before, Typer(sources).errors(file(t"B2"), wanting))
+
+      . assert(_ == (1, Nil))
+
+      test(m"a document which is closed is read from its file again"):
+        val sources = Sources()
+        sources.disk(write(t"A3", first), tops(first))
+        sources.open(file(t"A3"), more, tops(more))
+        sources.disk(file(t"A3"), tops(first), closed = true)
+        Typer(sources).errors(file(t"B3"), wanting).stdlib.length
+
+      . assert(_ == 1)
+
+      test(m"a source is of each package it puts something in"):
+        val sources = Sources()
+        val both = t"package p\nobject Outer\npackage q:\n  object Inner:\n    def i: Int = 1\n"
+        sources.open(file(t"A4"), both, tops(both))
+        Typer(sources).errors(file(t"B4"), t"package p.q\nobject B:\n  def b: Int = Inner.i\n")
+
+      . assert(_ == Nil)
+
+      test(m"a body changed in an open document asks nothing of the driver"):
+        val sources = Sources()
+        sources.open(file(t"A"), first, tops(first))
+        sources.open(file(t"A"), more, tops(more))
+
+      . assert(_ == Sources.Effect.Kept)
+
+      test(m"nor does a definition added at the top"):
+        val sources = Sources()
+        sources.open(file(t"A"), first, tops(first))
+        sources.open(file(t"A"), second, tops(second))
+
+      . assert(_ == Sources.Effect.Kept)
+
+      test(m"a definition deleted from the top asks for a new driver"):
+        val sources = Sources()
+        sources.open(file(t"A"), second, tops(second))
+        sources.open(file(t"A"), first, tops(first))
+
+      . assert(_ == Sources.Effect.Renew)
+
+      test(m"so does a package clause which changes"):
+        val sources = Sources()
+        sources.open(file(t"A"), first, tops(first))
+        sources.open(file(t"A"), moved, tops(moved))
+
+      . assert(_ == Sources.Effect.Renew)
+
+      test(m"a source first seen on the disk, or changed there, is to be typed once"):
+        val sources = Sources()
+        val seen = sources.disk(write(t"A5", first), tops(first))
+        (seen, sources.disk(write(t"A5", more), tops(more)))
+
+      . assert(_ == (Sources.Effect.Retype, Sources.Effect.Retype))
+
+      test(m"a source which changes on the disk while it is open asks nothing"):
+        val sources = Sources()
+        sources.open(file(t"A"), first, tops(first))
+        sources.disk(file(t"A"), tops(moved))
+
+      . assert(_ == Sources.Effect.Kept)
+
+      test(m"a document closed with more in its buffer than its file asks for a new driver"):
+        val sources = Sources()
+        sources.disk(write(t"A6", first), tops(first))
+        sources.open(file(t"A6"), second, tops(second))
+        sources.disk(file(t"A6"), tops(first), closed = true)
+
+      . assert(_ == Sources.Effect.Renew)
+
+      test(m"a source which goes asks for a new driver, and one never seen asks nothing"):
+        val sources = Sources()
+        sources.disk(write(t"A7", first), tops(first))
+        (sources.remove(file(t"A7")), sources.remove(file(t"Never")))
+
+      . assert(_ == (Sources.Effect.Renew, Sources.Effect.Kept))
+
+      test(m"a source which has gone is not read by a new driver"):
+        val sources = Sources()
+        sources.disk(write(t"A8", first), tops(first))
+        sources.remove(file(t"A8"))
+        Typer(sources).errors(file(t"B8"), user).stdlib.length
+
+      . assert(_ == 1)
+
+      test(m"a driver which is kept sees a source changed on the disk once it is typed"):
+        val sources = Sources()
+        val text = t"package p\nobject D:\n  def d: Int = 1\n"
+        val changed = t"package p\nobject D:\n  def d: String = \"\"\n"
+        val uses = t"package p\nobject U:\n  def u: Int = D.d - 1\n"
+        sources.disk(write(t"D9", text), tops(text))
+        val typer = Typer(sources)
+        val before = typer.errors(file(t"U9"), uses).stdlib.length
+        val effect = sources.disk(write(t"D9", changed), tops(changed))
+        val unseen = typer.errors(file(t"U9"), uses).stdlib.length
+        typer.errors(file(t"D9"), changed)
+        typer.close(file(t"D9"))
+        (before, effect, unseen, typer.errors(file(t"U9"), uses).stdlib.length)
+
+      . assert(_ == (0, Sources.Effect.Retype, 0, 1))
+
+      test(m"how many sources there are, and how many are buffers, is counted"):
+        val sources = Sources()
+        sources.disk(write(t"A10", first), tops(first))
+        sources.open(file(t"B10"), user, tops(user))
+        (sources.size, sources.buffers)
+
+      . assert(_ == (2, 1))
+
+    suite(m"The typer's level"):
+      val ms: Long = 1000000L
+      val pace: Agenda.Pace = Agenda.Pace(10*ms, 100*ms, 60000*ms, 3000*ms)
+
+      val directory: Text =
+        java.nio.file.Files.createTempDirectory("fever-typer").nn.toString.tt
+
+      def file(name: Text): Text = t"$directory/$name.scala"
+
+      def write(name: Text, text: Text): Text =
+        java.nio.file.Files.writeString(java.nio.file.Path.of(file(name).s), text.s)
+        file(name)
+
+      // A workspace with a typer, whose documents are files of the directory, and what its
+      // typer's level is said to have reached: for a document and a version, the first line
+      // of each thing the typer said.
+      class Bench(sources: List[Text]):
+        val events: java.util.concurrent.LinkedBlockingQueue[(Text, Int, List[Text])] =
+          java.util.concurrent.LinkedBlockingQueue()
+
+        val texts: java.util.concurrent.ConcurrentHashMap[Text, Text] =
+          java.util.concurrent.ConcurrentHashMap()
+
+        object outlet extends Workspace.Outlet:
+          def reached(document: Text, version: Int, count: Int, findings: Data): Unit = ()
+          def answered(request: Text, version: Int, payload: Data): Unit = ()
+          def failed(request: Text, reason: Text, detail: Text): Unit = ()
+
+          override def typed(document: Text, version: Int, count: Int, findings: Data): Unit =
+            val said: List[Text] = pyrocosm.Counsels.findings(findings).lay(Nil): slice =>
+              slice.findings.map: finding => finding.message.s.linesIterator.next().trim.nn.tt
+
+            events.put((document, version, said))
+
+        val workspace: Workspace =
+          Workspace(t"bench", options, 8, outlet, sources, pace)
+          . or(panic(m"the compiler refused the options"))
+
+        def open(name: Text, text: Text, version: Int): Unit =
+          texts.put(file(name), text)
+          workspace.open(file(name), text, version)
+
+        // One piece of a document's text is replaced by another.
+        def edit(name: Text, version: Int, from: Text, to: Text): Boolean =
+          val text: Text = texts.get(file(name)).nn
+          val start: Int = text.s.indexOf(from.s)
+          val edit: Edit = Edit(start, start + from.length, to)
+          texts.put(file(name), text.s.replace(from.s, to.s).nn.tt)
+          start >= 0 && workspace.change(file(name), version, List(edit))
+
+        // What the typer next says of this version of a document, waited for; what it says of
+        // any other meanwhile is passed over.
+        def typed(name: Text, version: Int, millis: Long = 30000L): List[Text] =
+          val limit: Long = java.lang.System.nanoTime + millis*ms
+          var found: Optional[List[Text]] = Unset
+
+          while found.absent && java.lang.System.nanoTime < limit do
+            val wait: Long = (limit - java.lang.System.nanoTime)/ms
+
+            Optional(events.poll(wait.max(1L), java.util.concurrent.TimeUnit.MILLISECONDS)).let:
+              event => if event(0) == file(name) && event(1) == version then found = event(2)
+
+          found.or(List(t"nothing typed"))
+
+        // Waits until no run has begun for a while, and says how many have in all.
+        def settled(): Long =
+          var runs: Long = -1L
+
+          while runs != workspace.begun do
+            runs = workspace.begun
+            Thread.sleep(300L)
+
+          runs
+
+      // What a message begins with, before its first colon.
+      def heading(said: Text): Text = said.s.takeWhile(_ != ':').tt
+
+      val first: Text = t"package p\nobject A:\n  def a: Int = 1\n  val list = List(1, 2)\n"
+      val user: Text = t"package p\nobject B:\n  def b: Int = A.a + A.list.head\n"
+      val wrong: Text = t"package p\nobject C:\n  def c: Int = \"no\"\n"
+
+      val bench: Bench = Bench(Nil)
+
+      test(m"a document which types has reached the typer's level, with nothing said of it"):
+        bench.open(t"A", first, 1)
+        bench.typed(t"A", 1)
+
+      . assert(_ == Nil)
+
+      test(m"a second document is typed against the first's buffer, which is no file"):
+        bench.open(t"B", user, 1)
+        bench.typed(t"B", 1)
+
+      . assert(_ == Nil)
+
+      test(m"what the typer says of a text is its slice"):
+        bench.open(t"C", wrong, 1)
+        bench.typed(t"C", 1).map(heading(_))
+
+      . assert(_ == List(t"Found"))
+
+      test(m"an edit within a body whose type is declared types its document, and no other"):
+        val before: Long = bench.settled()
+        bench.edit(t"A", 2, t"def a: Int = 1", t"def a: Int = 2")
+        val said: List[Text] = bench.typed(t"A", 2)
+        (said, bench.settled() - before)
+
+      . assert(_ == (Nil, 1L))
+
+      test(m"an edit to what a document shows the others has them typed again"):
+        bench.edit(t"A", 3, t"def a: Int = 2", t"def a: String = \"\"")
+        val said: List[Text] = bench.typed(t"A", 3)
+        (said, bench.typed(t"B", 1).stdlib.length)
+
+      . assert(_ == (Nil, 1))
+
+      test(m"and again when it is mended"):
+        bench.edit(t"A", 4, t"def a: String = \"\"", t"def a: Int = 1")
+        (bench.typed(t"A", 4), bench.typed(t"B", 1))
+
+      . assert(_ == (Nil, Nil))
+
+      test(m"a definition put at the top of a package is taken in by the driver there is"):
+        bench.edit(t"A", 5, t"package p\n", t"package p\nobject Also\n")
+        (bench.typed(t"A", 5), bench.workspace.drivers)
+
+      . assert(_ == (Nil, 1L))
+
+      test(m"one which is taken away has a new driver made, and every document typed in it"):
+        bench.edit(t"A", 6, t"object Also\n", t"")
+        (bench.typed(t"B", 1), bench.settled() > 0L, bench.workspace.drivers)
+
+      . assert(_ == (Nil, true, 2L))
+
+      test(m"a text which does not parse is typed with its mask, and says nothing false"):
+        bench.typed(t"A", 6, 2000L)
+        bench.edit(t"A", 7, t"def a: Int = 1", t"def a: Int = (1 +")
+        bench.typed(t"A", 7)
+
+      . assert(_ == Nil)
+
+      test(m"what the typer says of a text which parses again is said"):
+        bench.edit(t"A", 8, t"def a: Int = (1 +", t"def a: Int = 1\n  def head: String = list.head")
+        bench.typed(t"A", 8).map(heading(_))
+
+      . assert(_ == List(t"Found"))
+
+      // Were the mask to stand for nothing known, `list` would be a `Nothing`, and its head
+      // no error.
+      test(m"a mask where no type is declared has its reference's, and the rest is still true"):
+        bench.edit(t"A", 9, t"List(1, 2)", t"List(1, ")
+        bench.typed(t"A", 9).map(heading(_))
+
+      . assert(_ == List(t"Found"))
+
+      test(m"a text which neither parses nor can be masked is not typed until it is mended"):
+        bench.open(t"D", t"object D:\n  def d(: Int = 1\n", 1)
+        val unsaid: List[Text] = bench.typed(t"D", 1, 1000L)
+        bench.edit(t"D", 2, t"def d(: Int", t"def d: Int")
+        (unsaid, bench.typed(t"D", 2))
+
+      . assert(_ == (List(t"nothing typed"), Nil))
+
+      test(m"a workspace which is shut has let its driver go"):
+        bench.workspace.shut()
+        (bench.workspace.typed, bench.workspace.size)
+
+      . assert(_ == (true, 0))
+
+      val disk: Text = t"package q\nobject A:\n  def a: Int = 1\n"
+      val other: Text = t"package q\nobject A:\n  def a: String = \"\"\n"
+      val reader: Text = t"package q\nobject B:\n  def b: Int = A.a\n"
+      val module: Bench = Bench(List(write(t"q.A", disk)))
+
+      test(m"a source which is not open is read from its file"):
+        module.open(t"q.B", reader, 1)
+        module.typed(t"q.B", 1)
+
+      . assert(_ == Nil)
+
+      test(m"once it is open it is its buffer, and what was typed against the file is stale"):
+        module.open(t"q.A", other, 1)
+        (module.typed(t"q.A", 1), module.typed(t"q.B", 1).stdlib.length)
+
+      . assert(_ == (Nil, 1))
+
+      test(m"once it is closed it is its file again"):
+        module.workspace.close(file(t"q.A"))
+        (module.typed(t"q.B", 1), module.workspace.drivers)
+
+      . assert(_ == (Nil, 1L))
+
+      test(m"a source which changes on the disk is typed again in the driver which is kept"):
+        write(t"q.A", other)
+        module.workspace.disk(file(t"q.A"))
+        (module.typed(t"q.B", 1).stdlib.length, module.workspace.drivers)
+
+      . assert(_ == (1, 1L))
+
+      test(m"a source which is new on the disk is seen without a new driver"):
+        module.workspace.disk(write(t"q.N", t"package q\nobject N:\n  def n: Int = 1\n"))
+        module.settled()
+        module.edit(t"q.B", 2, t"A.a", t"N.n")
+        (module.typed(t"q.B", 2), module.workspace.drivers)
+
+      . assert(_ == (Nil, 1L))
+
+      test(m"a source which is gone from the disk has a new driver made"):
+        java.nio.file.Files.delete(java.nio.file.Path.of(file(t"q.N").s))
+        module.workspace.disk(file(t"q.N"))
+        val said: Int = module.typed(t"q.B", 2).stdlib.length
+        module.workspace.shut()
+        (said, module.workspace.drivers)
+
+      . assert(_ == (1, 2L))
+
+      // A driver made while a document's text does not parse has that document's last good
+      // text typed in it, so that the others are typed against a source which has been.
+      test(m"a new driver types, as it last parsed, a document which cannot now be typed"):
+        val late: Bench = Bench(Nil)
+        late.open(t"r.A", t"package r\nobject A:\n  def a: Int = 1\n", 1)
+        late.open(t"r.B", t"package r\nobject B:\n  def b: Int = A.a\n", 1)
+        late.open(t"r.C", t"package r\nobject C\n", 1)
+        late.typed(t"r.C", 1)
+        late.settled()
+        late.edit(t"r.A", 2, t"def a: Int = 1", t"de( a: Int = 1")
+        val broken: List[Text] = late.typed(t"r.A", 2, 1500L)
+        late.edit(t"r.C", 2, t"object C", t"object D")
+        late.typed(t"r.C", 2)
+        late.settled()
+        val drivers: Long = late.workspace.drivers
+        val runs: Long = late.workspace.runs
+        late.edit(t"r.B", 2, t"A.a", t"A.a + 1")
+        val said: List[Text] = late.typed(t"r.B", 2)
+        late.workspace.shut()
+        (broken, drivers, runs >= 3L, said)
+
+      . assert(_ == (List(t"nothing typed"), 2L, true, Nil))
+
+    suite(m"The tokens"):
+      val ms: Long = 1000000L
+      val pace: Agenda.Pace = Agenda.Pace(10*ms, 100*ms, 60000*ms, 3000*ms)
+      type Said = (Text, Int, Optional[pyrocosm.Tokens], Optional[Data])
+
+      // A workspace, with a typer if it has sources, and what it answers and asks to be asked
+      // again.
+      class Painter(sources: Optional[List[Text]]):
+        val answers: java.util.concurrent.LinkedBlockingQueue[Said] =
+          java.util.concurrent.LinkedBlockingQueue()
+
+        val refreshes: java.util.concurrent.LinkedBlockingQueue[Text] =
+          java.util.concurrent.LinkedBlockingQueue()
+
+        val typings: java.util.concurrent.LinkedBlockingQueue[(Text, Int)] =
+          java.util.concurrent.LinkedBlockingQueue()
+
+        object outlet extends Workspace.Outlet:
+          def reached(document: Text, version: Int, count: Int, findings: Data): Unit = ()
+          def answered(request: Text, version: Int, payload: Data): Unit = ()
+
+          override def answered
+            ( request: Text, version: Int, payload: Data, bulk: Optional[Data] )
+          :   Unit =
+
+            answers.put((request, version, pyrocosm.Counsels.tokens(payload), bulk))
+
+          def failed(request: Text, reason: Text, detail: Text): Unit =
+            answers.put((t"$request $reason", 0, Unset, Unset))
+
+          override def typed(document: Text, version: Int, count: Int, findings: Data): Unit =
+            typings.put((document, version))
+
+          override def refresh(aspect: Text, document: Text): Unit =
+            refreshes.put(t"$aspect $document")
+
+        val workspace: Workspace =
+          Workspace(t"painter", options, 8, outlet, sources, pace)
+          . or(panic(m"the compiler refused the options"))
+
+        def ask
+          ( id:       Text,
+            document: Text,
+            portion:  Optional[pyrocosm.Portion] = Unset,
+            version:  Optional[Int]              = Unset,
+            method:   Text                       = Workspace.tokens )
+        :   Said =
+
+          workspace.ask(id, document, method, portion.let(pyrocosm.Counsels.payload(_)), version)
+
+          Optional(answers.poll(20L, java.util.concurrent.TimeUnit.SECONDS))
+          . or((t"nothing answered", 0, Unset, Unset))
+
+        def typed(document: Text, version: Int): Boolean =
+          var found = false
+          var waiting = true
+
+          while !found && waiting do
+            val event = Optional(typings.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+            if event.absent then waiting = false
+            event.let: event => found = event(0) == document && event(1) == version
+
+          found
+
+        def refreshed(): Text =
+          Optional(refreshes.poll(20L, java.util.concurrent.TimeUnit.SECONDS)).or(t"no refresh")
+
+      // Each token as its text, its kind and its modifiers.
+      def render(text: Text, bulk: Optional[Data]): List[Text] =
+        bulk.let(pyrocosm.Counsels.numbers(_)).lay(List(t"no tokens")): numbers =>
+          val found: scala.collection.mutable.ArrayBuffer[Text] =
+            scala.collection.mutable.ArrayBuffer()
+
+          var index = 0
+          var start = 0
+
+          while index + 4 <= numbers.length do
+            // `index` and the three after it are less than the length
+            start += numbers.readUnchecked(index)
+            val word = text.s.substring(start, start + numbers.readUnchecked(index + 1)).nn
+            val kind = pyrocosm.Legend.kinds.stdlib(numbers.readUnchecked(index + 2))
+            val bits = numbers.readUnchecked(index + 3)
+
+            val modifiers = pyrocosm.Legend.modifiers.stdlib.zipWithIndex.collect:
+              case (name, place) if (bits & (1 << place)) != 0 => name.s
+
+            found += (s"$word $kind" + modifiers.map(" " + _).mkString).tt
+            index += 4
+
+          List.from(found)
+
+      val text: Text =
+        t"package p\n\n// A note.\nobject A:\n  val one:\tInt = 1 /* in\n  two */\n" +
+          t"  def twice(n: Int): String = \"x\"\n  def other: Int = one\n"
+
+      val plain: Painter = Painter(Unset)
+
+      test(m"the syntactic tier has each word, each name by what the tree says, each comment"):
+        plain.workspace.open(t"A", text, 1)
+        val said = plain.ask(t"q1", t"A")
+        (said(0), said(1), said(2).let(_.count), render(text, said(3)))
+
+      . assert:
+          _ == ( t"q1",
+                 1,
+                 28,
+                 List
+                   ( t"package keyword", t"p package", t"// A note. comment", t"object keyword",
+                     t"A object definition", t": operator", t"val keyword",
+                     t"one val definition", t": operator", t"Int typal", t"1 number",
+                     t"/* in comment", t"  two */ comment", t"def keyword",
+                     t"twice def definition", t"( operator", t"n parameter definition",
+                     t": operator", t"Int typal", t") operator", t": operator", t"String typal",
+                     t"\"x\" string", t"def keyword", t"other def definition", t": operator",
+                     t"Int typal", t"one term" ) )
+
+      test(m"an asker which has the tokens there are is sent none"):
+        val first = plain.ask(t"q2", t"A")
+        val stamp = first(2).let(_.stamp)
+        val again = plain.ask(t"q3", t"A", pyrocosm.Portion(previous = stamp))
+        (again(2).let(_.stamp) == stamp, again(3).absent, first(3).present)
+
+      . assert(_ == (true, true, true))
+
+      test(m"a part of the text has the tokens which are within it"):
+        val start = text.s.indexOf("def twice")
+        val part = pyrocosm.Portion(start, start + 14)
+        val said = plain.ask(t"q4", t"A", part, 1, Workspace.ranged)
+        render(text, said(3))
+
+      . assert: said =>
+          said ==
+            List
+              ( t"def keyword", t"twice def definition", t"( operator",
+                t"n parameter definition", t": operator", t"Int typal" )
+
+      test(m"and is not answered for a version the text no longer is"):
+        val said = plain.ask(t"q5", t"A", pyrocosm.Portion(0, 10), 7, Workspace.ranged)
+        plain.workspace.shut()
+        said(0)
+
+      . assert(_ == t"q5 stale")
+
+      val directory: Text = java.nio.file.Files.createTempDirectory("fever-tokens").nn.toString.tt
+      val file: Text = t"$directory/A.scala"
+      val typed: Painter = Painter(Nil)
+
+      test(m"before the typer has typed a text its tokens are the syntactic tier's"):
+        typed.workspace.open(file, text, 1)
+        val said = typed.ask(t"t1", file)
+        (said(0), render(text, said(3)).filter(_.s.startsWith("one ")))
+
+      . assert(_ == (t"t1", List(t"one val definition", t"one term")))
+
+      test(m"when it has, the editor is told to ask again, and the tokens are the typed tier's"):
+        val refreshed = typed.refreshed()
+        val said = typed.ask(t"t2", file)
+        (refreshed == t"tokens $file", render(text, said(3)).filter(_.s.startsWith("one ")))
+
+      . assert(_ == (true, List(t"one val definition", t"one val")))
+
+      // The typed tier is made once the typer's slice has been said: it is there when the
+      // tokens are asked for, or the editor is told to ask again when it is.
+      test(m"a text typed after its tokens were asked for has its typed tier made unasked"):
+        val changed = text.s.replace("other: Int = one", "other: Int = one + 1").nn.tt
+        val start = text.s.indexOf("= one") + 5
+        typed.workspace.change(file, 2, List(Edit(start, start, t" + 1")))
+        val reached = typed.typed(file, 2)
+        val first = typed.ask(t"t3", file)
+
+        val said =
+          if render(changed, first(3)).has(t"one val") then first else
+            typed.refreshed()
+            typed.ask(t"t4", file)
+
+        typed.workspace.shut()
+        (reached, said(1), render(changed, said(3)).filter(_.s.startsWith("one ")))
+
+      . assert(_ == (true, 2, List(t"one val definition", t"one val")))

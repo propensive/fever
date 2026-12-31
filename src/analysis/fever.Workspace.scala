@@ -65,8 +65,12 @@ object Workspace:
   val signature: Text = t"textDocument/signatureHelp"
   val prompts: List[Text] = List(completion, signature)
 
+  // And the one which is asked about an extent of it: what is shown there which is not
+  // written.
+  val inlay: Text = t"textDocument/inlayHint"
+
   val inquiries: List[Text] =
-    List(hover, definition, declaration, typeDefinition, highlight) + prompts
+    List(hover, definition, declaration, typeDefinition, highlight) + prompts + List(inlay)
 
   val methods: List[Text] = List(symbols, folds, selections, tokens, ranged) + inquiries
 
@@ -282,18 +286,24 @@ final class Workspace private
     else
       val unread: Made = Made.Refusal(Workspace.unknown, t"the query is no offset")
 
-      val offset: Optional[Int] =
-        if Workspace.prompts.has(asked.method)
-        then asked.query.let(Payloads.prompt(_)).let(_.offset)
-        else asked.query.let(Payloads.spot(_)).let(_.offset)
+      typing.lay(untyped): typing =>
+        documents.revision(document).lay(untyped): revision =>
+          // The extent asked about: which is a place, of no length, but for what is shown
+          // within an extent, which is all of the text if no more is said.
+          val extent: Optional[(Int, Int)] =
+            if asked.method == Workspace.inlay then
+              asked.query.let(Payloads.portion(_)).let: portion =>
+                (portion.start.or(0), portion.end.or(revision.text.length))
+            else if Workspace.prompts.has(asked.method) then
+              asked.query.let(Payloads.prompt(_)).let: prompt => (prompt.offset, prompt.offset)
+            else
+              asked.query.let(Payloads.spot(_)).let: spot => (spot.offset, spot.offset)
 
-      offset.lay(unread): offset =>
-        typing.lay(untyped): typing =>
-          documents.revision(document).lay(untyped): revision =>
+          extent.lay(unread): (start, end) =>
             if revision.version != version
             then Made.Refusal(Workspace.stale, t"the text is no longer what was typed")
             else
-              typing.inquire(document, revision, asked.method, offset).lay(untyped): payload =>
+              typing.inquire(document, revision, asked.method, start, end).lay(untyped): payload =>
                 Made.Answer(payload)
 
   private def say(request: Text, version: Int, made: Made): Unit = made match

@@ -376,9 +376,28 @@ object Typing:
   private def span(mask: Masks.Mask): Spans.Span =
     Spans.Span(mask.extent.start, mask.extent.end)
 
+  // The compiler's driver, when a run ends, gives an error for its info to whatever the
+  // typed tree names which nothing has completed. Every constructor names `scala.Unit`, so a
+  // driver whose first source does not write it has it spoiled for good, and a later run
+  // which joins it with another type throws (proscala#181). It is completed before anything
+  // is typed.
+  private def complete(driver: Interactive): Unit =
+    try
+      driver.ask: session =>
+        given context: Contexts.Context = session.context
+        Symbols.defn.UnitClass.denot.ensureCompleted()
+    catch case NonFatal(error) => ()
+
   // A text of a source as the driver is given it: the text, which is filled if it has masks;
-  // the masks; and the text their types are carried from.
-  private case class Draft(text: Text, masks: List[Masks.Mask], basis: Optional[Text])
+  // the masks; the text their types are carried from; and the text as it is written, if
+  // that is another.
+  private case class Draft
+    ( text:   Text,
+      masks:  List[Masks.Mask],
+      basis:  Optional[Text],
+      source: Optional[Text] = Unset ):
+
+    def written: Text = source.or(text)
 
   // Whether a draft can be typed: it can; it could, if its reference were typed in this
   // driver; or it cannot, and why.
@@ -473,6 +492,7 @@ extends TypeLoop.Typist:
         fresh.shut()
         Unset
       else
+        Typing.complete(fresh)
         made.incrementAndGet()
         done.set(0L)
         spent.set(0L)
@@ -691,7 +711,7 @@ extends TypeLoop.Typist:
 
       val draft: Draft =
         if masks.nil then Draft(revision.text, Nil, Unset)
-        else Draft(Masks.fill(revision.text, masks), masks, basis)
+        else Draft(Masks.fill(revision.text, masks), masks, basis, revision.text)
 
       // A text which is not to be typed leaves its source as it was: which is to be mended,
       // if its last run was stopped.
@@ -863,11 +883,12 @@ extends TypeLoop.Typist:
           results.put(document, result.copy(colours = colours, tint = Colours.stamp(colours)))
           true
 
-  // What is asked about an offset of a document (`Inquiry`), from the last run
-  // of it: which is to have been of `revision`, and the last of its source. An offset within
-  // a mask is of nothing, since what was typed there is not what the text has. Nothing, if
-  // there is no such run. Asked on the typer's thread.
-  def inquire(document: Text, revision: Revision, method: Text, offset: Int): Optional[Data] =
+  // What is asked about an offset of a document (`Inquiry`), or an extent of it which ends
+  // at `until`, from the last run of it: which is to have been of `revision`, and the last
+  // of its source. An offset within a mask is of nothing, since what was typed there is not
+  // what the text has. Nothing, if there is no such run. Asked on the typer's thread.
+  def inquire(document: Text, revision: Revision, method: Text, offset: Int, until: Int)
+  :   Optional[Data] =
 
     val file = host.file(document)
 
@@ -876,8 +897,10 @@ extends TypeLoop.Typist:
 
     draft.let: draft =>
       val fit: Boolean =
-        draft.text == revision.text &&
+        draft.written == revision.text &&
           Optional(results.get(document)).lay(false)(_.version == revision.version)
+
+      val masks: List[(Int, Int)] = draft.masks.map: mask => (mask.extent.start, mask.extent.end)
 
       val masked: Boolean = draft.masks.stdlib.exists: mask =>
         mask.extent.start <= offset && offset <= mask.extent.end
@@ -890,7 +913,7 @@ extends TypeLoop.Typist:
           private def text(path: Text): Optional[Text] =
             val other: Text = driver.name(path.s).tt
 
-            settled.getOrElse(other, Unset).let(_.text).or(handed.getOrElse(other, Unset)).or:
+            settled.getOrElse(other, Unset).let(_.written).or(handed.getOrElse(other, Unset)).or:
               if files.containsKey(other) then read(other) else Unset
 
           def basis(path: Text): Optional[Inquiry.Basis] =
@@ -931,6 +954,9 @@ extends TypeLoop.Typist:
                 case Workspace.signature =>
                   if masked then Payloads.alternatives(pyrocosm.Alternatives(Nil, Nil))
                   else Payloads.alternatives(Inquiry.alternatives(tree, offset))
+
+                case Workspace.inlay =>
+                  Payloads.inlays(Inquiry.inlays(tree, offset, until, masks))
 
                 case _ =>
                   val typal: Boolean = method == Workspace.typeDefinition

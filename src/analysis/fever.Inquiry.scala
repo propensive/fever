@@ -39,6 +39,7 @@ import dotty.tools.dotc.ast.{tpd, untpd}
 import dotty.tools.dotc.core.*, Contexts.Context, NameOps.*
 import dotty.tools.dotc.core.Symbols.{NoSymbol, Symbol}
 import dotty.tools.dotc.interactive.{Completion, Interactive as Navigation}
+import dotty.tools.dotc.printing.RefinedPrinter
 import dotty.tools.dotc.util.{Signatures, SourcePosition, Spans}
 
 import soundness.*
@@ -65,11 +66,42 @@ import providers.soundnessProvider
 // tool may say more of it; several declarations of one name are one candidate, which is the
 // first of them. They are in the order of their labels, which is all the rank there is yet.
 //
+// **What is shown which is not written** (`inlayHint`), within an extent: the type of a
+// value or a method which has none written, after its name or its parameters; the name of
+// the parameter an argument is given to, before the argument, where the argument is within
+// parentheses, is not named there and is not a name the same as the parameter's; and the
+// givens an application was supplied with, after it, each by its name, or by its type if
+// its name is one the compiler made. A type is shown without the packages and the objects
+// its names are within. Each is checked against the text: a definition's name is to be
+// written where its tree says, and an argument to follow a bracket or a comma, so that
+// what the compiler made for itself is not shown as if it were written. Within the
+// expansion of an inline call, only what is written at the call is shown. Nothing is shown
+// of what is within a mask, nor the type of a definition which a mask is within, since
+// that was not typed as it is written. What capture checking infers is not known to the
+// typer.
+//
 // **Which declaration** of several of a name is a short hash of its erased signature, in
 // the form degustation writes from TASTy (`Erasure.signature`): the erased types of its
 // parameters, a number for each clause of type parameters, and its erased result, after its
 // `@targetName` if it has another. Every method has one.
 object Inquiry:
+  // The kinds of what is shown which is not written.
+  val typeHint: Text = t"type"
+  val parameterHint: Text = t"parameter"
+  val givenHint: Text = t"given"
+
+  // What has no type to be shown, though none is written of it.
+  private val untyped: Flags.FlagSet =
+    Flags.Synthetic | Flags.Artifact | Flags.Module | Flags.Param
+
+  // A type as it is written where what it names is in scope: without the packages and the
+  // objects its names are within, which the address of each says (§4.3).
+  private class Brief(context: Context) extends RefinedPrinter(context):
+    override def isOmittablePrefix(symbol: Symbol): Boolean =
+      symbol.is(Flags.Package)(using context) ||
+        (symbol.is(Flags.Module)(using context) && symbol.isStatic(using context)) ||
+        super.isOmittablePrefix(symbol)
+
   // A name of the text: what it names, the tree it is, its extent, whether it is where the
   // symbol is defined, and the trees it is within, itself first.
   case class Named
@@ -461,6 +493,193 @@ object Inquiry:
         partial    = false,
         candidates = List.from(candidates),
         subjects   = List.from(subjects) )
+
+  // What is shown within an extent of a text which is not written there. `masks` are the
+  // extents of the text which were not typed as they are written.
+  def inlays(root: tpd.Tree, start: Int, end: Int, masks: List[(Int, Int)])
+    ( using context: Context )
+  :   pyrocosm.Inlays =
+
+    val found: ArrayBuffer[pyrocosm.Inlay] = ArrayBuffer()
+    val source = context.compilationUnit.source
+    val text = source.content()
+
+    def hidden(from: Int, to: Int): Boolean =
+      masks.stdlib.exists: (start, end) => from <= end && start <= to
+
+    // The extents of the calls whose expansions are being read: what is within an expansion
+    // is of the text only where the call is written, and anything else was written for
+    // every call there is, and is shown where it is defined.
+    val calls: ArrayBuffer[Spans.Span] = ArrayBuffer()
+
+    def hint(offset: Int, kind: Text, before: Boolean)(label: => String): Unit =
+      val shown: Boolean =
+        start <= offset && offset <= end && !hidden(offset, offset) &&
+          calls.forall: call => call.start <= offset && offset <= call.end
+
+      if shown then
+        try found += pyrocosm.Inlay(offset, label.tt, kind, before)
+        catch case NonFatal(error) => ()
+
+    def written(tree: tpd.Tree): Boolean =
+      (tree.source eq source) && tree.span.exists && !tree.span.isSynthetic
+
+    val brief: Brief = Brief(context)
+    def shown(kind: Types.Type): String = kind.toText(brief).mkString(Int.MaxValue)
+
+    // Whether a definition's name is written where the tree says: what the compiler made
+    // for itself has a place there too, and another name.
+    def titled(tree: tpd.ValOrDefDef): Boolean =
+      val span: Spans.Span = tree.nameSpan
+      val name: String = tree.symbol.name.decode.toString
+
+      span.exists && !span.isZeroExtent && span.end <= text.length &&
+        String(text, span.start, span.end - span.start).replace("`", "") == name
+
+    // A type which is not written has a place and no length.
+    def inferred(tree: tpd.ValOrDefDef): Boolean =
+      written(tree) && tree.tpt.span.exists && tree.tpt.span.isZeroExtent && titled(tree) &&
+        !tree.symbol.isOneOf(Inquiry.untyped) && !tree.symbol.isAllOf(Flags.EnumCase) &&
+        !hidden(tree.span.start, tree.span.end)
+
+    def typed(tree: tpd.ValOrDefDef, offset: Int): Unit =
+      hint(offset, Inquiry.typeHint, false)(": "+shown(tree.tpt.tpe))
+
+    // What an argument which was not written is: the given it refers to, or is made by.
+    def giver(tree: tpd.Tree): Symbol = tree match
+      case tree: tpd.Apply     => giver(tree.fun)
+      case tree: tpd.TypeApply => giver(tree.fun)
+      case tree: tpd.Typed     => giver(tree.expr)
+      case tree: tpd.Block     => giver(tree.expr)
+      case tree: tpd.Inlined   => giver(tree.call)
+      case tree: tpd.RefTree   => tree.symbol
+      case _                   => NoSymbol
+
+    // What a given is shown as: its name, or its type if the name it has is one the
+    // compiler made, as that of a parameter of a context function is.
+    def supply(tree: tpd.Tree): String =
+      val name: String = giver(tree).name.decode.toString
+      if name.indexOf('$') < 0 then name else shown(tree.tpe.widen)
+
+    def provided(tree: tpd.Tree): Boolean =
+      tree.span.exists && tree.span.isSynthetic && giver(tree).exists &&
+        giver(tree).isOneOf(Flags.GivenOrImplicit)
+
+    def after(offset: Int): Int =
+      var index: Int = offset
+      while index < text.length && java.lang.Character.isWhitespace(text(index)) do index += 1
+      index
+
+    // Whether an argument is named where it is written: it follows `=`, which is not the
+    // end of an operator.
+    def named(offset: Int): Boolean =
+      var index: Int = offset - 1
+      while index >= 0 && java.lang.Character.isWhitespace(text(index)) do index -= 1
+
+      index > 0 && text(index) == '=' &&
+        (java.lang.Character.isJavaIdentifierPart(text(index - 1)) ||
+          java.lang.Character.isWhitespace(text(index - 1)) || text(index - 1) == '`')
+
+    // An argument which says no more than the parameter's name would: it is named, or is
+    // a name which is the parameter's.
+    def alike(tree: tpd.Tree, name: String): Boolean = tree match
+      case tree: tpd.NamedArg => true
+      case tree: tpd.RefTree  => tree.name.decode.toString == name
+      case _                  => false
+
+    // Whether an argument is written where one is: it follows the bracket which begins the
+    // arguments, or the comma which ends another.
+    def placed(offset: Int): Boolean =
+      var index: Int = offset - 1
+      while index >= 0 && java.lang.Character.isWhitespace(text(index)) do index -= 1
+      index >= 0 && (text(index) == '(' || text(index) == ',')
+
+    def parameters(tree: tpd.Apply): Unit =
+      val method: Symbol = tree.fun.symbol
+      val begun: Int = if tree.fun.span.exists then tree.fun.span.end else 0
+
+      val plain: Boolean =
+        written(tree) && written(tree.fun) && method.exists && !method.is(Flags.JavaDefined) &&
+          after(begun) < text.length && text(after(begun)) == '('
+
+      if plain then tree.fun.tpe.widen match
+        case kind: Types.MethodType =>
+          kind.paramNames.lazyZip(tree.args).foreach: (parameter, argument) =>
+            val name: String = parameter.decode.toString
+
+            val told: Boolean =
+              written(argument) && name.indexOf('$') < 0 && !alike(argument, name) &&
+                argument.span.start > begun && placed(argument.span.start) &&
+                !named(argument.span.start)
+
+            if told then hint(argument.span.start, Inquiry.parameterHint, true)(name+" = ")
+
+        case _ =>
+          ()
+
+    // An application whose arguments were all given, and not written: its own extent is
+    // that of what it applies, which is to be written here.
+    def supplied(tree: tpd.Apply): Boolean =
+      (tree.source eq source) && tree.span.exists && !tree.span.isZeroExtent &&
+        !tree.args.isEmpty && tree.args.forall(provided)
+
+    val told: java.util.IdentityHashMap[tpd.Tree, Unit] = java.util.IdentityHashMap()
+
+    // Every clause which was given to one thing is shown as one, in the order of the clauses.
+    def givens(tree: tpd.Apply): Unit =
+      if supplied(tree) && !told.containsKey(tree) then
+        var clauses: scala.List[String] = scala.Nil
+        var inner: tpd.Tree = tree
+        var more: Boolean = true
+
+        while more do
+          inner match
+            case apply: tpd.Apply if supplied(apply) =>
+              told.put(apply, ())
+              val names: scala.List[String] = apply.args.map(supply(_))
+              clauses = names.mkString("(using ", ", ", ")") :: clauses
+              inner = apply.fun
+
+            case _ =>
+              more = false
+
+        if written(inner) then hint(tree.span.end, Inquiry.givenHint, false)(clauses.mkString)
+
+    val traverser: tpd.TreeTraverser = new tpd.TreeTraverser:
+      def traverse(tree: tpd.Tree)(using Context): Unit =
+        tree match
+          case tree: tpd.ValDef =>
+            if inferred(tree) then typed(tree, tree.nameSpan.end)
+
+          case tree: tpd.DefDef =>
+            val shown: Boolean =
+              inferred(tree) && tree.tpt.span.start >= tree.nameSpan.end &&
+                !tree.symbol.isConstructor
+
+            if shown then typed(tree, tree.tpt.span.start)
+
+          case tree: tpd.Apply =>
+            parameters(tree)
+            givens(tree)
+
+          case _ =>
+            ()
+
+        tree match
+          case tree: tpd.Inlined if tree.span.exists =>
+            calls += tree.span
+            traverseChildren(tree)
+            calls.remove(calls.length - 1)
+
+          case _ =>
+            traverseChildren(tree)
+
+    traverser.traverse(root)
+
+    val ordered: scala.List[pyrocosm.Inlay] =
+      found.toList.distinct.sortBy: inlay => (inlay.offset, !inlay.before, inlay.kind.s)
+
+    pyrocosm.Inlays(Nil, List.from(ordered))
 
   // The declarations the call at an offset may be of (`signatureHelp`), which are the
   // compiler's own answer: each as it is shown, with the extent of each parameter within

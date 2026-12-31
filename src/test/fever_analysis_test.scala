@@ -2325,6 +2325,22 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == (1, 2L))
 
+      // The compiler's driver gives an error to `scala.Unit` if the first source it types
+      // does not write it, and a later source which joins it with another type then throws
+      // (proscala#181): which a second driver would hide, and not mend.
+      test(m"a driver whose first source names no `Unit` types one which joins it with another"):
+        val unit: Bench = Bench(Nil)
+        unit.open(t"u.A", t"package u\nobject A\n", 1)
+        val first: List[Text] = unit.typed(t"u.A", 1)
+        val joins: Text = t"package u\nobject B:\n  def b(x: Boolean) = if x then () else \"\"\n"
+        unit.open(t"u.B", joins, 1)
+        val second: List[Text] = unit.typed(t"u.B", 1)
+        unit.settled()
+        unit.workspace.shut()
+        (first, second, unit.workspace.drivers)
+
+      . assert(_ == (Nil, Nil, 1L))
+
       // A driver made while a document's text does not parse has that document's last good
       // text typed in it, so that the others are typed against a source which has been.
       test(m"a new driver types, as it last parsed, a document which cannot now be typed"):
@@ -2760,6 +2776,91 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
             ( scala.List("twice(n: Int): Int", "twice(n: String): String"),
               scala.List("n: Int", "n: String"), scala.List(t"p.B.twice"), t"twice(n: Int): Int",
               0 )
+
+      // What is shown in a text which is not written there, each as its kind, the four
+      // characters before it, what it shows, and the three after.
+      def hints
+        ( id:      Text,
+          name:    Text,
+          written: Text,
+          portion: pyrocosm.Portion = pyrocosm.Portion(),
+          version: Int              = 1 )
+      :   List[Text] =
+
+        val query: Data = pyrocosm.Counsels.payload(portion)
+        workspace.ask(id, file(name), Workspace.inlay, query, version)
+
+        val said: Said =
+          Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+          . or((t"nothing answered", 0, Unset))
+
+        said(2).let(pyrocosm.Counsels.inlays(_)).lay(List(said(0))): inlays =>
+          inlays.inlays.map: inlay =>
+            val before: Text = written.s.substring((inlay.offset - 4).max(0), inlay.offset).nn.tt
+            val end: Int = (inlay.offset + 3).min(written.length)
+            val after: Text = written.s.substring(inlay.offset, end).nn.tt
+            val side: Text = if inlay.before then t"<" else t">"
+            t"${inlay.kind} $before$side${inlay.label}|$after"
+
+      val implied: Text =
+        t"package p\n\nobject C:\n  given depth: Int = 3\n" +
+          t"  def deep(label: String)(using level: Int) = label.length + level\n" +
+          t"  val shown = deep(\"x\")\n" +
+          t"  def pair(left: Int, right: Int) = (left, right)\n" +
+          t"  val both = pair(1, right = 2)\n  val left = 4\n  val same = pair(left, 5)\n"
+
+      test(m"a type which is not written is shown, a parameter's name, and what was given"):
+        workspace.open(file(t"C"), implied, 1, group = t"otter")
+        hints(t"i1", t"C", implied)
+
+      . assert: said =>
+          val shown: List[Text] =
+            List
+              ( t"type Int)>: Int| = ", t"type hown>: Int| = ", t"parameter eep(<label = |\"x\"",
+                t"given \"x\")>(using depth)|\n  ", t"type Int)>: (Int, Int)| = ",
+                t"type both>: (Int, Int)| = ", t"parameter air(<left = |1, ",
+                t"type left>: Int| = ", t"type same>: (Int, Int)| = ",
+                t"parameter ft, <right = |5)\n" )
+
+          said == shown
+
+      test(m"only what is within the extent asked about"):
+        val start: Int = place(implied, t"val both")
+        val end: Int = place(implied, t"val left")
+        hints(t"i2", t"C", implied, pyrocosm.Portion(start, end))
+
+      . assert(_ == List(t"type both>: (Int, Int)| = ", t"parameter air(<left = |1, "))
+
+      val mended: Text =
+        t"package p\n\nobject D:\n  val whole = 1\n\n  def after = B.twice(whole)\n"
+
+      val fault: Text = t"  def broken(x: Int: Int = x\n"
+      val gap: Int = place(mended, t"\n  def after")
+      val broken: Text = t"${mended.s.substring(0, gap).nn}$fault${mended.s.substring(gap).nn}"
+
+      test(m"of a text with a mask, what is not within the mask is shown"):
+        workspace.open(file(t"D"), mended, 1, group = t"otter")
+        val first: List[Text] = hints(t"i3", t"D", mended)
+        workspace.change(file(t"D"), 2, List(Edit(gap, gap, fault)))
+        (first, hints(t"i3b", t"D", broken, version = 2))
+
+      . assert: said =>
+          val shown: List[Text] =
+            List(t"type hole>: Int| = ", t"type fter>: Int| = ", t"parameter ice(<n = |who")
+
+          said == (shown, shown)
+
+      test(m"and a name of it which is not within the mask is what it is"):
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Spot(place(broken, t"twice")))
+        workspace.ask(t"i4", file(t"D"), Workspace.hover, query, 2)
+
+        val said: Said =
+          Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+          . or((t"nothing answered", 0, Unset))
+
+        (said(0), said(2).let(pyrocosm.Counsels.hover(_)).let(_.signature))
+
+      . assert(_ == (t"i4", t"def twice(n: Int): Int"))
 
       test(m"a source an editor has open is named by the version it has there"):
         workspace.open(file(t"B"), library, 4, group = t"otter")

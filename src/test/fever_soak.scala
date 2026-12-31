@@ -731,6 +731,7 @@ def typerSoak(arguments: String*): Unit =
 
         val query: Data =
           if method == Workspace.completion then pyrocosm.Counsels.payload(pyrocosm.Prompt(offset))
+          else if method == Workspace.inlay then pyrocosm.Counsels.payload(pyrocosm.Portion())
           else pyrocosm.Counsels.payload(pyrocosm.Spot(offset))
 
         val start: Long = java.lang.System.nanoTime
@@ -792,6 +793,64 @@ def typerSoak(arguments: String*): Unit =
           offered += candidates.candidates.stdlib.length
 
         round += 1
+
+      // What is shown in the whole of the text which is not written there: each is to be
+      // where such a thing may be, after a name or a bracket, or before an argument.
+      var shown: Int = 0
+      var misplaced: Int = 0
+
+      val kinds: scala.collection.mutable.LinkedHashMap[String, Int] =
+        scala.collection.mutable.LinkedHashMap()
+
+      ask(Workspace.inlay, 0).let(pyrocosm.Counsels.inlays(_)).let: inlays =>
+        inlays.inlays.stdlib.foreach: inlay =>
+          shown += 1
+          kinds(inlay.kind.s) = kinds.getOrElse(inlay.kind.s, 0) + 1
+          val offset: Int = inlay.offset
+          val label: String = inlay.label.s
+
+          val before: Char =
+            if offset <= 0 || offset > text.length then ' ' else text.charAt(offset - 1)
+
+          var index: Int = offset - 1
+          while index > 0 && java.lang.Character.isWhitespace(text.charAt(index)) do index -= 1
+          val last: Char = if index < 0 || index >= text.length then ' ' else text.charAt(index)
+
+          val placed: Boolean =
+            offset >= 0 && offset <= text.length && inlay.kind.s.match
+              case "type" =>
+                label.startsWith(": ") &&
+                  (java.lang.Character.isJavaIdentifierPart(before) || ")]`".indexOf(before) >= 0 ||
+                    !java.lang.Character.isWhitespace(before))
+
+              case "parameter" =>
+                label.endsWith(" = ") && inlay.before && (last == '(' || last == ',')
+
+              case "given" =>
+                label.startsWith("(using ") && !java.lang.Character.isWhitespace(before)
+
+              case _ =>
+                false
+
+          if !placed then misplaced += 1
+
+          if !placed && misplaced <= 5 || shown%97 == 1 && detail then
+            val from: Int = (offset - 30).max(0)
+            val to: Int = (offset + 20).min(text.length)
+
+            val context: String =
+              (text.substring(from, offset).nn+"«"+label+"»"+text.substring(offset, to).nn)
+              . replace("\n", "⏎").nn
+
+            val fault: String = if placed then "" else "misplaced "
+            out.println(s"    $name $offset $fault${inlay.kind.s}: $context")
+
+      val counts: String =
+        kinds.map { (kind, count) => s"$count $kind" }.mkString(" (", ", ", ")")
+
+      out.println:
+        s"$name: $shown things shown which are not written$counts, $misplaced of them " +
+          "where no such thing may be"
 
       out.println:
         s"$name: of ${asks*5} asked about a name, $answered answered, in " +

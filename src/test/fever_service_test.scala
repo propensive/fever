@@ -266,7 +266,7 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
         val stale: Text = outlet.next()(0)
 
         val refused: (Optional[Text], Optional[Text]) =
-          ( workspace.ask(t"5", t"one", t"textDocument/inlayHint", Unset, Unset),
+          ( workspace.ask(t"5", t"one", t"textDocument/references", Unset, Unset),
             workspace.ask(t"6", t"two", symbols, Unset, Unset) )
 
         workspace.open(t"two", broken, 4)
@@ -367,7 +367,7 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
         val chained: Optional[Liaison.Parcel] = front.next()
         front.say(ask(t"4", selections, version = 7), query)
         val stale: Optional[Counsel] = front.message()
-        front.say(ask(t"5", t"textDocument/inlayHint"))
+        front.say(ask(t"5", t"textDocument/references"))
         val unknown: Optional[Counsel] = front.message()
 
         // A space within a comment cannot change the tree: the level alone is said again.
@@ -531,6 +531,7 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
                      (t"textDocument/documentHighlight", t"primary"),
                      (t"textDocument/completion", t"primary"),
                      (t"textDocument/signatureHelp", t"primary"),
+                     (t"textDocument/inlayHint", t"primary"),
                      (t"textDocument/publishDiagnostics", t"publisher") ) )
 
       test(m"a request before any document is open is refused"):

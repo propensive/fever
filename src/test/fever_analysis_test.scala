@@ -3231,6 +3231,61 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == (true, true, true, true))
 
+      // The words of the language which may be written where a text has `begun` a name.
+      val wordy: Text =
+        t"package p\n\nobject K:\n  va\n  def run(flag: Boolean): Int =\n    wh\n" +
+          t"    val picked = B.twice(tr)\n    val kind: tr = B.de\n" +
+          t"    val n = if flag then 1 else 2\n    n ma\n    n\n"
+
+      def words(id: Text, begun: Text): List[Text] =
+        val offset: Int = wordy.s.indexOf(begun.s) + begun.length
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(offset))
+        workspace.ask(id, file(t"K"), Workspace.completion, query, 1)
+
+        Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+        . let(_(2)).let(pyrocosm.Counsels.candidates(_)).lay(List(t"nothing answered")): said =>
+            said.candidates.filter(_.sort == pyrocosm.Sort.Keyword).map(_.label)
+
+      test(m"among a class's members a word which begins a declaration may be written"):
+        workspace.open(file(t"K"), wordy, 1, group = t"otter")
+        words(t"k1", t"  va")
+
+      . assert(_ == List(t"val", t"var"))
+
+      test(m"where a statement is, one which begins a declaration or an expression"):
+        words(t"k2", t"    wh")
+
+      . assert(_ == List(t"while"))
+
+      test(m"where an expression is and no statement, only one which begins an expression"):
+        words(t"k3", t"twice(tr")
+
+      . assert(_ == List(t"true", t"try"))
+
+      test(m"after an expression, one which goes on from it"):
+        words(t"k4", t"n ma")
+
+      . assert(_ == List(t"match"))
+
+      test(m"and none where a type is, nor after a dot"):
+        (words(t"k5", t"kind: tr"), words(t"k6", t"B.de"))
+
+      . assert(_ == (Nil, Nil))
+
+      test(m"a word is as near as what the class declares, and after what is local"):
+        val offset: Int = wordy.s.indexOf("twice(tr") + 7
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(offset))
+        workspace.ask(t"k7", file(t"K"), Workspace.completion, query, 1)
+
+        Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+        . let(_(2)).let(pyrocosm.Counsels.candidates(_)).lay(Nil): said =>
+            val shown: List[Text] = said.candidates.map: candidate =>
+              t"${candidate.label} ${pyrocosm.Counsels.word(candidate.sort)}"
+
+            List(sooner(shown, t"try keyword", t"toString def"), said.subjects.nil)
+
+      . assert(_ == List(true, false))
+
       test(m"within a call, each declaration it may be of, the one it is, and the parameter"):
         val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(place(text, t"twice") + 5))
         workspace.ask(t"g1", file(t"A"), Workspace.signature, query, 1)

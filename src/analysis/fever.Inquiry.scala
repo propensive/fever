@@ -530,8 +530,93 @@ object Inquiry:
       else 3
     catch case NonFatal(error) => 4
 
+  // The words of the language, by where each may be written. One which begins a declaration
+  // may be written where a statement may; some of those only among a class's members. One
+  // which begins an expression, wherever an expression may be; and one which goes on from
+  // an expression, after it.
+  private val declaring: scala.List[String] =
+    scala.List
+      ( "def", "val", "var", "given", "type", "class", "trait", "object", "import", "lazy",
+        "inline", "transparent", "final", "case", "extension", "end", "sealed", "abstract",
+        "implicit" )
+
+  private val belonging: scala.List[String] =
+    scala.List
+      ( "enum", "export", "private", "protected", "override", "opaque", "open", "infix",
+        "erased", "tracked" )
+
+  private val beginning: scala.List[String] =
+    scala.List("if", "while", "for", "try", "new", "throw", "true", "false", "null")
+
+  private val following: scala.List[String] =
+    scala.List("match", "else", "then", "do", "yield", "catch", "finally")
+
+  // The words which may be written at an offset where `written` has been so far, which is
+  // at least a letter: a word is offered once it has been begun. Where it is, is read from
+  // the tree, the innermost first: after a dot, and where a type or a pattern is, no word
+  // is offered; nor at the top of a source, or where the text does not parse, of which
+  // there is no tree to go by.
+  private def words(path: scala.List[tpd.Tree], offset: Int, start: Int)(using context: Context)
+  :   scala.List[String] =
+
+    val text: scala.Array[Char] = context.compilationUnit.source.content()
+    val begun: Boolean = start >= 0 && start < offset && offset <= text.length
+    val written: String = if begun then String(text, start, offset - start) else ""
+
+    def spaced(from: Int): Boolean =
+      var index: Int = from
+      while index < start && java.lang.Character.isWhitespace(text(index)) do index += 1
+      from <= start && index == start
+
+    def patterned: Boolean = path.exists:
+      case tree: tpd.CaseDef => tree.pat.span.exists && tree.pat.span.contains(Spans.Span(offset))
+      case _                 => false
+
+    def method: Boolean = path.exists:
+      case tree: tpd.DefDef => true
+      case _                => false
+
+    def classed: Boolean = path.exists:
+      case tree: tpd.Template => true
+      case _                  => false
+
+    // What may begin an expression here: some words only within what they are about.
+    def expressing: scala.List[String] =
+      val returning: scala.List[String] = if method then scala.List("return") else scala.Nil
+      val own: scala.List[String] = if classed then scala.List("this", "super") else scala.Nil
+      beginning ::: returning ::: own
+
+    // What a name which stands where a statement or an expression does may be instead, by
+    // what it stands in: the first thing about it which is not a block.
+    def standing(rest: scala.List[tpd.Tree], block: Boolean): scala.List[String] =
+      def stated: scala.List[String] = declaring.filter(_ != "case") ::: expressing
+
+      rest.headOption match
+        case Some(tree: tpd.Block)    => standing(rest.tail, true)
+        case Some(tree: tpd.Template) => declaring ::: belonging ::: expressing
+        case Some(tree: tpd.CaseDef)  => declaring ::: expressing
+        case Some(tree: tpd.DefDef)   => stated
+        case Some(tree: tpd.ValDef)   => stated
+        case _                        => if block then stated else expressing
+
+    val offered: scala.List[String] =
+      if !begun || patterned then scala.Nil else path.headOption match
+        case Some(tree: tpd.Select) =>
+          val after: Int = if tree.qualifier.span.exists then tree.qualifier.span.end else -1
+          if after >= 0 && !tree.isType && spaced(after) then following else scala.Nil
+
+        case Some(tree: tpd.Ident) =>
+          if tree.isType || !tree.span.exists || tree.span.start != start then scala.Nil
+          else standing(path.tail, false)
+
+        case _ =>
+          scala.Nil
+
+    offered.filter: word => word.startsWith(written) && word != written
+
   // What may be written at an offset: the extent it replaces, which is what has been typed
-  // of a name there, and each candidate.
+  // of a name there, and each candidate: the names, and the words of the language, which
+  // are as near as what the class declares.
   def candidates(offset: Int)(using context: Context): pyrocosm.Candidates =
     val position: SourcePosition =
       SourcePosition(context.compilationUnit.source, Spans.Span(offset))
@@ -561,13 +646,23 @@ object Inquiry:
       if completion.symbols.isEmpty then 4
       else completion.symbols.map(nearness(_, receiver, within)).min
 
-    val ordered: scala.List[Completion] = found.sortBy: completion =>
-      (near(completion), completion.label)
+    val named: scala.List[(Int, String, Optional[Completion])] = found.map: completion =>
+      (near(completion), completion.label, completion)
+
+    val worded: scala.List[(Int, String, Optional[Completion])] =
+      try words(path, offset, start).map((1, _, Unset)) catch case NonFatal(error) => scala.Nil
+
+    val ordered: scala.List[(Int, String, Optional[Completion])] =
+      (named ::: worded).sortBy: (near, label, completion) => (near, label, completion.present)
 
     val subjects: ArrayBuffer[pyrocosm.Subject] = ArrayBuffer()
     val candidates: ArrayBuffer[pyrocosm.Candidate] = ArrayBuffer()
 
-    ordered.foreach: completion =>
+    def word(label: String): Unit =
+      val rank: Int = candidates.length
+      candidates += pyrocosm.Candidate(label.tt, pyrocosm.Sort.Keyword, label.tt, rank)
+
+    def entry(completion: Completion): Unit =
       val ordinal: Int = candidates.length
       val first: Symbol = if completion.symbols.isEmpty then NoSymbol else completion.symbols.head
       val symbol: Symbol = proper(first)
@@ -597,6 +692,8 @@ object Inquiry:
             key        = key,
             overload   = overload,
             deprecated = symbol.exists && deprecated(symbol) )
+
+    ordered.foreach: (near, label, completion) => completion.lay(word(label))(entry(_))
 
     pyrocosm.Candidates
       ( start      = start.min(offset),

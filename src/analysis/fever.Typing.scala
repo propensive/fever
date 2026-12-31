@@ -1175,7 +1175,8 @@ extends TypeLoop.Typist:
 
       case Outcome.Finished(diagnostics) =>
         val spared: scala.List[Spared] = note.spared.toList
-        val said = remarks(diagnostics, file) ++ kept(file, spared)
+        val own: scala.List[Remark] = if draft.masks.nil then scala.Nil else within(driver, file)
+        val said = remarks(diagnostics, file) ++ kept(file, spared) ++ own
         val parsers: scala.List[Remark] = parsed.lay(scala.Nil)(_.remarks.stdlib)
         val typers = said.filter(!parsers.contains(_)).distinct
         val after: Optional[Shape] = note.shape()
@@ -1198,6 +1199,36 @@ extends TypeLoop.Typist:
 
       case Outcome.Failed(error) =>
         TypeLoop.Ending.Failed(TypeLoop.reason(error))
+
+  // What the typer says within the masks of the draft which was just typed (§4.7): of each
+  // which stands for an expression, and whose text is of more than a line, since no less
+  // has a statement which is whole and another after it. Its text is typed in its place,
+  // which is counted as any other answer from a mask is. On the typer's thread.
+  private def within(driver: Interactive, file: Text): scala.List[Remark] =
+    settled.getOrElse(file, Unset).lay(scala.Nil): draft =>
+      val text: String = draft.written.s
+
+      def several(mask: Masks.Mask): Boolean =
+        val end: Int = mask.extent.end.min(text.length)
+        mask.named && text.substring(mask.extent.start.min(end), end).nn.trim.nn.indexOf('\n') >= 0
+
+      val masks: scala.List[Masks.Mask] = draft.standing.stdlib.toList.filter(several(_))
+
+      if masks.isEmpty then scala.Nil else
+        try
+          val found: scala.List[Remark] | Null = driver.ask: session =>
+            Optional(session.unit(file.s)).lay(scala.Nil): unit =>
+              given context: Contexts.Context = session.context.fresh.setCompilationUnit(unit)
+
+              masks.flatMap: mask =>
+                try
+                  Inquiry.apart(unit.tpdTree, draft.written, mask).lay(scala.Nil): apart =>
+                    spent.addAndGet(Typing.placed)
+                    Inquiry.remarked(apart).map(remark(_))
+                catch case NonFatal(error) => scala.Nil
+
+          Optional(found).or(scala.Nil)
+        catch case NonFatal(error) => scala.Nil
 
   // The shape the driver has of a source which Fever has not typed in it: nothing to
   // compare, if what it has is this very text; and nothing known, if it has nothing.

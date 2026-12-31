@@ -42,7 +42,7 @@ import dotty.tools.dotc.core.Symbols.{NoSymbol, Symbol}
 import dotty.tools.dotc.interactive.{Completion, Interactive as Navigation}
 import dotty.tools.dotc.parsing.Parsers
 import dotty.tools.dotc.printing.RefinedPrinter
-import dotty.tools.dotc.reporting.StoreReporter
+import dotty.tools.dotc.reporting.{Diagnostic, StoreReporter}
 import dotty.tools.dotc.util.{Signatures, SourceFile, SourcePosition, Spans}
 
 import soundness.*
@@ -872,6 +872,29 @@ object Inquiry:
       val sound: Int = if !heard.hasErrors then limit else faults.minOption.getOrElse(first)
       val typed: tpd.Tree = typing.typer.typedExpr(block, wanted)(using typing)
       Apart(typed, block, standing.lay(outer)(_ :: outer), source, typing, sound)
+
+  // What the typer said of a mask's text, typed in its place, which is to be believed
+  // (doc/lsp.md §4.7): what is within a statement of it which is whole, and is not its
+  // last. A statement is whole which ends before the first thing the parser made nothing
+  // of, since what follows that is whatever the parser went on with; and the last is the
+  // one whose type is the mask's, which may be a type that was only carried for it, and no
+  // fault of the text's if it is another. What is said is taken from the mask's reporter,
+  // and is not there again.
+  def remarked(apart: Apart): scala.List[Diagnostic] =
+    val whole: scala.List[Spans.Span] = apart.parsed match
+      case block: untpd.Block =>
+        block.stats.map(_.span).filter: span => span.exists && span.end < apart.sound
+
+      case _ =>
+        scala.Nil
+
+    val said: scala.List[Diagnostic] = apart.context.reporter.removeBufferedMessages
+
+    said.filter: diagnostic =>
+      val position = diagnostic.pos
+
+      position.exists && (position.source eq apart.source) && whole.exists: span =>
+        span.start <= position.start && position.end <= span.end
 
   // What may be written at an offset: the extent it replaces, which is what has been typed
   // of a name there, and each candidate: the names, and the words of the language, which

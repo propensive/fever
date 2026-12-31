@@ -2482,6 +2482,22 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == (List(t"nothing typed"), Nil))
 
+      // Nothing can stand for the expression which is broken, whose type is of a class
+      // which is local: so the mask goes out to the whole body, and what is wrong with a
+      // statement of it which is whole would not be said, were the body's text not typed in
+      // its place.
+      val local: Text =
+        t"package p\nobject M:\n  def m(n: Int): Int =\n    class Local(count: Int)\n" +
+          t"    val wrong: String = n\n    val made = Local(n)\n    n\n"
+
+      test(m"what is wrong within a mask is said, of a statement the parser read whole"):
+        bench.open(t"M", local, 1)
+        val sound: List[Text] = bench.typed(t"M", 1).map(heading(_))
+        bench.edit(t"M", 2, t"Local(n)", t"Local(n")
+        (sound, bench.typed(t"M", 2).map(heading(_)))
+
+      . assert(_ == (List(t"Found"), List(t"Found")))
+
       test(m"a workspace which is shut has let its driver go"):
         bench.workspace.shut()
         (bench.workspace.typed, bench.workspace.size)

@@ -3320,6 +3320,68 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == (t"i4", t"def twice(n: Int): Int"))
 
+      val imports: Text =
+        t"package p\n\nimport B.{Box, twice}\n" +
+          t"import scala.collection.mutable.{ArrayBuffer as Buffer}\n\nobject C:\n" +
+          t"  val box: Box[Int] = Box(twice(1))\n  val buffer: Buffer[Int] = Buffer()\n"
+
+      def bringing(id: Text, method: Text, offset: Int): Optional[Data] =
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Spot(offset))
+        workspace.ask(id, file(t"C"), method, query, 1)
+
+        Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+        . let(_(2))
+
+      test(m"a name in an import is what the import brings in: the class, if there is one"):
+        workspace.open(file(t"C"), imports, 1, group = t"otter")
+
+        val said: pyrocosm.Hover =
+          bringing(t"m1", Workspace.hover, place(imports, t"Box"))
+          . let(pyrocosm.Counsels.hover(_)).or(pyrocosm.Hover(Nil))
+
+        (said.subjects.map(subject(_)), said.signature, word(imports, said.start, said.end))
+
+      . assert(_ == (List(t"class use p.B.Box"), t"class Box[T]", t"Box"))
+
+      test(m"a term which an import brings in has the type it is declared with"):
+        val said: pyrocosm.Hover =
+          bringing(t"m2", Workspace.hover, place(imports, t"twice"))
+          . let(pyrocosm.Counsels.hover(_)).or(pyrocosm.Hover(Nil))
+
+        (said.subjects.map(_.key), word(imports, said.start, said.end), said.typed.length > 0)
+
+      . assert(_ == (List(t"p.B.twice"), t"twice", true))
+
+      test(m"the name an import gives a thing is that thing's"):
+        val said: pyrocosm.Hover =
+          bringing(t"m3", Workspace.hover, place(imports, t"as Buffer") + 3)
+          . let(pyrocosm.Counsels.hover(_)).or(pyrocosm.Hover(Nil))
+
+        (said.subjects.map(subject(_)), said.signature, word(imports, said.start, said.end))
+
+      . assert: said =>
+          said ==
+            ( List(t"class use scala.collection.mutable.ArrayBuffer"), t"class ArrayBuffer[A]",
+              t"Buffer" )
+
+      test(m"a name in an import is defined where what it brings in is"):
+        bringing(t"m4", Workspace.definition, place(imports, t"Box"))
+        . let(pyrocosm.Counsels.sites(_)).lay(Nil): said =>
+            said.sites.map: site =>
+              (site.path == file(t"B"), word(library, site.nameStart, site.nameEnd))
+
+      . assert(_ == List((true, t"Box")))
+
+      test(m"a wildcard in an import is nothing's"):
+        workspace.close(file(t"C"))
+        val wild: Text = t"package p\n\nimport B.*\n\nobject C:\n  val two: Int = twice(1)\n"
+        workspace.open(file(t"C"), wild, 1, group = t"otter")
+
+        bringing(t"m5", Workspace.hover, place(wild, t"B.*") + 2)
+        . let(pyrocosm.Counsels.hover(_)).lay(List(t"nothing answered"))(_.subjects.map(subject(_)))
+
+      . assert(_ == Nil)
+
       test(m"a source an editor has open is named by the version it has there"):
         workspace.open(file(t"B"), library, 4, group = t"otter")
         val said = sites(t"d5", Workspace.definition, place(text, t"twice"))

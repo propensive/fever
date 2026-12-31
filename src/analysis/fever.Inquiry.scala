@@ -144,7 +144,41 @@ object Inquiry:
       case tree: tpd.NamedDefTree => at(tree, tree.nameSpan, true)
       case tree: tpd.Ident        => at(tree, tree.span, false)
       case tree: tpd.Select       => at(tree, tree.nameSpan, false)
+      case tree: tpd.Import       => imported(tree, offset, path)
       case _                      => Unset
+
+  // A name in an import is of what it brings in, which the typer has not written there: the
+  // type of that name in what is imported from, if there is one, and otherwise the term,
+  // since a class and its companion are brought in together and it is the class which is
+  // meant. The name it is given there is of the same thing.
+  private def imported(tree: tpd.Import, offset: Int, path: scala.List[tpd.Tree])
+    ( using Context )
+  :   Optional[Named] =
+
+    def within(span: Spans.Span): Boolean =
+      span.exists && span.start <= offset && offset <= span.end
+
+    // Of a method which is overloaded, the first there is: they are brought in together.
+    def brought(name: Names.TermName): Symbol =
+      val kind: Symbol = tree.expr.tpe.member(name.toTypeName).symbol
+
+      if kind.exists then kind
+      else tree.expr.tpe.member(name).alternatives.headOption.map(_.symbol).getOrElse(NoSymbol)
+
+    tree.selectors.iterator.filter(!_.isWildcard).flatMap: selector =>
+      val span: Optional[Spans.Span] =
+        if within(selector.imported.span) then selector.imported.span
+        else if within(selector.renamed.span) then selector.renamed.span
+        else Unset
+
+      span.lay(scala.Nil): span =>
+        val symbol: Symbol =
+          try proper(brought(selector.name)) catch case NonFatal(error) => NoSymbol
+
+        if !symbol.exists then scala.Nil
+        else scala.List(Named(symbol, tree, Extent(span.start, span.end), false, path))
+
+    . nextOption.getOrElse(Unset)
 
   private def classed(symbol: Symbol)(using Context): pyrocosm.Sort =
     if symbol.is(Flags.ModuleClass) then pyrocosm.Sort.Object
@@ -239,10 +273,15 @@ object Inquiry:
   private def shown(tpe: Types.Type)(using Context): Text =
     if tpe.isErroneous then t"" else try tpe.show.tt catch case NonFatal(error) => t""
 
-  // The type of a name as it is used, as Scala code: nothing for a type or a package.
+  // The type of a name as it is used, as Scala code: nothing for a type or a package. A
+  // name in an import is not used there, and has the type it is declared with.
   def typed(named: Named)(using Context): Text =
+    def declared: Boolean = named.definition || named.tree.match
+      case _: tpd.Import => true
+      case _             => false
+
     if named.symbol.isType || named.symbol.is(Flags.Package) then t""
-    else if named.definition then shown(named.symbol.info.finalResultType.widenExpr)
+    else if declared then shown(named.symbol.info.finalResultType.widenExpr)
     else shown(applied(named).tpe.widenTermRefExpr)
 
   // A symbol's declaration, as Scala code: of a class, what it is, its name and its type

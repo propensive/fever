@@ -132,11 +132,18 @@ object Inquiry:
     else if symbol.is(Flags.ModuleClass) && symbol.sourceModule.exists then symbol.sourceModule
     else symbol
 
+  // What a tree names: its symbol; and where a class is applied as if it had a companion,
+  // and its type's arguments are inferred, the typer gives its name that type and no symbol,
+  // so there it is the type's.
+  private def meant(tree: tpd.Tree)(using Context): Symbol =
+    if tree.symbol.exists || !tree.isType || tree.tpe.isErroneous then proper(tree.symbol)
+    else proper(tree.tpe.typeSymbol)
+
   def named(root: tpd.Tree, offset: Int)(using Context): Optional[Named] =
     val path: scala.List[tpd.Tree] = Navigation.pathTo(root, Spans.Span(offset))
 
     def at(tree: tpd.Tree, span: Spans.Span, definition: Boolean): Optional[Named] =
-      val symbol: Symbol = proper(tree.symbol)
+      val symbol: Symbol = meant(tree)
 
       if !span.exists || span.start > offset || span.end < offset || !symbol.exists then Unset
       else Named(symbol, tree, Extent(span.start, span.end), definition, path)
@@ -148,38 +155,37 @@ object Inquiry:
       case tree: tpd.Import       => imported(tree, offset, path)
       case _                      => Unset
 
+  // The names of an import which are written, each with what it brings in and where it is
+  // written: the type of that name in what is imported from, if there is one, and then the
+  // terms, since a class and its companion are brought in together, and so are the
+  // declarations of an overloaded method; and the name itself, and the one it is given.
+  private def brought(tree: tpd.Import)(using Context)
+  :   scala.List[(scala.List[Symbol], scala.List[Spans.Span])] =
+
+    tree.selectors.filter(!_.isWildcard).map: selector =>
+      val symbols: scala.List[Symbol] =
+        try
+          val site: Types.Type = tree.expr.tpe
+          val kind: Symbol = site.member(selector.name.toTypeName).symbol
+          val terms: scala.List[Symbol] = site.member(selector.name).alternatives.map(_.symbol)
+          (kind :: terms).filter(_.exists).map(proper(_)).distinct
+        catch case NonFatal(error) => scala.Nil
+
+      (symbols, scala.List(selector.imported.span, selector.renamed.span).filter(_.exists))
+
   // A name in an import is of what it brings in, which the typer has not written there: the
-  // type of that name in what is imported from, if there is one, and otherwise the term,
-  // since a class and its companion are brought in together and it is the class which is
-  // meant. The name it is given there is of the same thing.
+  // type, if there is one, since it is the class which is meant and not its companion; and
+  // of an overloaded method the first. The name it is given there is of the same thing.
   private def imported(tree: tpd.Import, offset: Int, path: scala.List[tpd.Tree])
     ( using Context )
   :   Optional[Named] =
 
-    def within(span: Spans.Span): Boolean =
-      span.exists && span.start <= offset && offset <= span.end
+    val found: scala.List[Named] = brought(tree).flatMap: (symbols, spans) =>
+      spans.find { span => span.start <= offset && offset <= span.end }.toList.flatMap: span =>
+        symbols.headOption.toList.map: symbol =>
+          Named(symbol, tree, Extent(span.start, span.end), false, path)
 
-    // Of a method which is overloaded, the first there is: they are brought in together.
-    def brought(name: Names.TermName): Symbol =
-      val kind: Symbol = tree.expr.tpe.member(name.toTypeName).symbol
-
-      if kind.exists then kind
-      else tree.expr.tpe.member(name).alternatives.headOption.map(_.symbol).getOrElse(NoSymbol)
-
-    tree.selectors.iterator.filter(!_.isWildcard).flatMap: selector =>
-      val span: Optional[Spans.Span] =
-        if within(selector.imported.span) then selector.imported.span
-        else if within(selector.renamed.span) then selector.renamed.span
-        else Unset
-
-      span.lay(scala.Nil): span =>
-        val symbol: Symbol =
-          try proper(brought(selector.name)) catch case NonFatal(error) => NoSymbol
-
-        if !symbol.exists then scala.Nil
-        else scala.List(Named(symbol, tree, Extent(span.start, span.end), false, path))
-
-    . nextOption().getOrElse(Unset)
+    found.headOption.getOrElse(Unset)
 
   private def classed(symbol: Symbol)(using Context): pyrocosm.Sort =
     if symbol.is(Flags.ModuleClass) then pyrocosm.Sort.Object
@@ -428,7 +434,8 @@ object Inquiry:
           end      = named.extent.end )
 
   // Every place in the source the symbol at an offset is named: where it is defined or
-  // assigned to is a write, another use of a value a read, and of a type neither.
+  // assigned to is a write, another use of a value a read, and of a type, or of anything
+  // where it is imported, neither.
   def marks(root: tpd.Tree, offset: Int)(using context: Context): pyrocosm.Marks =
     named(root, offset).lay(pyrocosm.Marks(Nil)): named =>
       val found: ArrayBuffer[pyrocosm.Mark] = ArrayBuffer()
@@ -447,7 +454,7 @@ object Inquiry:
 
       def same(tree: tpd.Tree): Boolean =
         (tree.source eq source) && tree.span.exists && !tree.span.isSynthetic &&
-          proper(tree.symbol) == named.symbol
+          meant(tree) == named.symbol
 
       val traverser: tpd.TreeTraverser = new tpd.TreeTraverser:
         def traverse(tree: tpd.Tree)(using Context): Unit =
@@ -474,6 +481,13 @@ object Inquiry:
             case tree: tpd.Select =>
               if same(tree) then mark(tree.nameSpan, usage)
               traverseChildren(tree)
+
+            // A name in an import is of the symbol too, though the typer has not said so.
+            case tree: tpd.Import =>
+              if tree.source eq source then brought(tree).foreach: (symbols, spans) =>
+                if symbols.contains(named.symbol) then spans.foreach(mark(_, pyrocosm.Access.Plain))
+
+              traverse(tree.expr)
 
             case _ =>
               traverseChildren(tree)

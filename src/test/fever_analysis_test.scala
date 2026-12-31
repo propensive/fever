@@ -3395,6 +3395,32 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == List((true, t"Box")))
 
+      test(m"where a name is imported is one of the places it is named"):
+        bringing(t"m6", Workspace.highlight, place(imports, t"Box", 2))
+        . let(pyrocosm.Counsels.marks(_)).lay(Nil): said =>
+            said.marks.map: mark =>
+              t"${mark.start.toString.tt} ${imports.s.substring(mark.start, mark.end).nn.tt}"
+
+      . assert: said =>
+          said ==
+            List
+              ( t"${imports.s.indexOf("Box").toString.tt} Box",
+                t"${imports.s.indexOf("Box[Int]").toString.tt} Box",
+                t"${imports.s.indexOf("Box(twice").toString.tt} Box" )
+
+      test(m"and of a thing which is given a name there, so is that name"):
+        bringing(t"m7", Workspace.highlight, place(imports, t"Buffer()"))
+        . let(pyrocosm.Counsels.marks(_)).lay(Nil): said =>
+            said.marks.map: mark => imports.s.substring(mark.start, mark.end).nn.tt
+
+      . assert(_ == List(t"ArrayBuffer", t"Buffer", t"Buffer"))
+
+      test(m"a class applied as if it had a companion is named where it is applied"):
+        bringing(t"m8", Workspace.hover, place(imports, t"Box", 3))
+        . let(pyrocosm.Counsels.hover(_)).or(pyrocosm.Hover(Nil)).subjects.map(subject(_))
+
+      . assert(_ == List(t"class use p.B.Box"))
+
       test(m"a wildcard in an import is nothing's"):
         workspace.close(file(t"C"))
         val wild: Text = t"package p\n\nimport B.*\n\nobject C:\n  val two: Int = twice(1)\n"

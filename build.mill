@@ -276,7 +276,7 @@ object fever extends Project:
   // Released as `dev.propensive:fever-core`: the compile library, the `lira.tool` implementation
   // and the daemon's commands. The contract it implements, `lira-tool`, is a release of
   // propensive/lira, pinned in etc/refs.
-  object core extends Component(), Pyrocosmic("fever"), Publishing:
+  object core extends Component(service), Pyrocosmic("fever"), Publishing:
     def mvnDeps = Task:
       settings.soundnessDeps(deps.soundness())
         ++ settings.anthologyDeps(deps.soundness())
@@ -288,10 +288,10 @@ object fever extends Project:
                mvn"dev.propensive:lira-tool:${deps.lira()}")
 
   // The analysis (doc/lsp.md §8): the documents of a workspace, and what is known of each by
-  // parsing it and, in time, by typing it. It knows the compiler, and of Pyrocosm only the
-  // vocabulary of the language server, in which it writes each answer; the service is to load
-  // it beneath the compiler's classes and speak to it in bytes. It is not among the modules
-  // released, until the service is.
+  // parsing it and by typing it. It knows the compiler, and of Pyrocosm only the vocabulary
+  // of the language server, in which it writes each answer; the service is to load it beneath
+  // the compiler's classes and speak to it in bytes, and until it does the two are on one
+  // classpath. It is released with the service, as `fever-analysis`.
   object analysis extends Component(), Publishing:
     def mvnDeps = Task:
       settings.analysisDeps(deps.soundness())
@@ -300,8 +300,8 @@ object fever extends Project:
 
   // The service (doc/lsp.md §2, §8): Fever's part in the language server, as a service of its
   // daemon, which hears the front and has the analysis answer. It knows Pyrocosm and nothing of
-  // the compiler. Until the front is built nothing but the suite depends on it: `core` does
-  // not, the daemon does not run it, and it is not among the modules released.
+  // the compiler. `core` depends on it, since the daemon runs it, so it is released with
+  // `core`, as `fever-service`.
   object service extends Component(analysis), Publishing:
     def mvnDeps = Task:
       settings.soundnessDeps(deps.soundness())
@@ -326,8 +326,13 @@ object fever extends Project:
       mvn"dev.propensive:fever-core:${core.publishVersion()}"
         +: (settings.soundnessDeps(deps.soundness())
             ++ settings.anthologyDeps(deps.soundness())
+            ++ settings.analysisDeps(deps.soundness())
             ++ settings.compilerDeps(deps.proscala())
-            ++ Seq(mvn"dev.propensive:pyrocosm-cli:${deps.pyrocosm()}",
+            ++ Seq(mvn"dev.propensive:fever-analysis:${core.publishVersion()}",
+                   mvn"dev.propensive:fever-service:${core.publishVersion()}",
+                   mvn"dev.propensive:pyrocosm-counsel:${deps.pyrocosm()}",
+                   mvn"dev.propensive:pyrocosm-lsp:${deps.pyrocosm()}",
+                   mvn"dev.propensive:pyrocosm-cli:${deps.pyrocosm()}",
                    mvn"dev.propensive:pyrocosm-script:${deps.pyrocosm()}",
                    mvn"dev.propensive:pyrocosm-terminal:${deps.pyrocosm()}",
                    mvn"dev.propensive:pyrocosm-compiler:${deps.pyrocosm()}",
@@ -346,7 +351,7 @@ object fever extends Project:
 // snapshot` publishes an unreleased build for a dependent repository to pin.
 object release extends Module:
   def modules: Seq[PublishModule] =
-    Seq(fever.core)
+    Seq(fever.core, fever.analysis, fever.service)
 
   private def withDescriptors(source: os.Path, target: os.Path, entries: Seq[(String, os.Path)])
   :   Unit =

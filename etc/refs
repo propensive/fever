@@ -8,5 +8,5 @@
 # Fever is a Pyrocosm tool, and implements the `lira.tool` contract, which is the `lira-tool` jar
 # of a propensive/lira release.
 propensive/soundness	0.87.0
-propensive/pyrocosm	0.29.1-df63b38c4df6	552a7689a03d779420f43e8da39bd4ca355ee943
+propensive/pyrocosm	0.29.1-cc4520b63e22	a4f90751442e7c076d2f0703dcbe03fa5225ca1b
 propensive/lira	0.5.0

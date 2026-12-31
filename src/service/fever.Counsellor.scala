@@ -74,6 +74,28 @@ object Counsellor:
   val linger: Long = 300000L
   val spare: Int = 2
 
+  // The options of the parser a document is of until its configuration is heard: Soundness's
+  // own syntax, capture sets among it, and the library, which the compiler will not start
+  // without.
+  def standing: List[Text] =
+    val library: List[Text] =
+      try
+        val domain = Universal.getClass(_root_.scala.Predef).getProtectionDomain.nn
+        val file: java.io.File = java.io.File(domain.getCodeSource.nn.getLocation.nn.toURI)
+        List(t"-classpath", file.getPath.nn.tt)
+      catch case _: Exception => Nil
+
+    val syntax: List[Text] =
+      List
+        ( t"-new-syntax", t"-experimental", t"-Ycc-new",
+          t"-language:experimental.captureChecking",
+          t"-language:experimental.separationChecking" )
+
+    library + syntax
+
+  // The service as Fever's daemon runs it: started again by `fever`, as any command of it is.
+  def daemon(release: Text): Counsellor = Counsellor(release, List(t"fever", t"about"), standing)
+
   // A document an editor has open: whose it is; whether the last slice of the parser's
   // diagnostics published for it had nothing in it, and the last of the typer's; and the
   // workspace it is of, if that is one of a configuration.

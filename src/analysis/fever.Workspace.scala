@@ -259,8 +259,11 @@ final class Workspace private
     def answer(document: Text, version: Int, request: Text): Unit =
       if request == Workspace.toning(document) then tone(document, version) else
         Optional(pending.get(request)).let: asked =>
-          val made: Made = inquire(document, version, asked)
-          if pending.remove(request) != null then say(request, version, made)
+          // What a run which spared the place cannot say, a run of the whole document can:
+          // the request waits for one, which the agenda makes at once.
+          if !(spared(document, version, asked) && deferred(document, request)) then
+            val made: Made = inquire(document, version, asked)
+            if pending.remove(request) != null then say(request, version, made)
 
     def failed(document: Text, request: Text, reason: Text): Unit =
       if pending.remove(request) != null then outlet.failed(request, Workspace.crashed, reason)
@@ -277,6 +280,24 @@ final class Workspace private
       Optional(typer.get).let(_.retire())
       agenda.let(_.renewed())
       start()
+
+  // Whether what is asked is of a place the last run of the document spared, or of the whole
+  // of a document some of which it spared; and whether the request now waits for a run of
+  // the whole. On the typer's thread.
+  private def spared(document: Text, version: Int, asked: Pending): Boolean =
+    asked.version.lay(true)(_ == version) && typing.lay(false): typing =>
+      documents.revision(document).lay(false): revision =>
+        val offset: Optional[Int] =
+          if asked.method == Workspace.inlay then 0
+          else if Workspace.prompts.has(asked.method)
+          then asked.query.let(Payloads.prompt(_)).let(_.offset)
+          else asked.query.let(Payloads.spot(_)).let(_.offset)
+
+        revision.version == version && offset.lay(false): offset =>
+          typing.wanting(document, revision, asked.method, offset)
+
+  private def deferred(document: Text, request: Text): Boolean =
+    agenda.lay(false)(_.entirely(document, request))
 
   // What a request about a name is answered with, from the run of its document's newest
   // text: on the typer's thread. The offset is of one version of the text, which is to be
@@ -538,6 +559,7 @@ final class Workspace private
   def idle: Boolean = agenda.lay(true)(_.idle)
   def drivers: Long = typing.lay(0L)(_.drivers)
   def runs: Long = typing.lay(0L)(_.runs)
+  def brief: Long = typing.lay(0L)(_.brief)
   def begun: Long = agenda.lay(0L)(_.runs)
   def abandoned: Long = agenda.lay(0L)(_.abandoned)
 

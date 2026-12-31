@@ -138,7 +138,8 @@ object Agenda:
   // something it refers to has changed since. `failed` is a version which could not be
   // typed, and is not tried again; `thrown` one whose run has thrown once, and is tried once
   // more, in another driver. `fresh` and `settled` are the requests not yet answered, and
-  // `used` its place in the order of use.
+  // `used` its place in the order of use. `saved` is the version last saved; and `entire`
+  // the requests which a run with masks could not answer, and wait for one with none.
   private case class Entry
     ( version: Int,
       changed: Long,
@@ -152,18 +153,24 @@ object Agenda:
       fresh:   List[Text],
       settled: List[Text],
       used:    Long,
-      saved:   Optional[Int] = Unset ):
+      saved:   Optional[Int] = Unset,
+      entire:  List[Text]    = Nil ):
 
     def current: Boolean = typed.lay(false)(_ == version) && !stale
     def broken: Boolean = failed.lay(false)(_ == version)
 
     // What can be answered now, from the last run: every request if that run is of the newest
     // text, and the settled ones if it is of any, unless the document is stale.
+    // Those which wait for a run with no masks are answered from one, of the newest text.
     def ready: List[Text] =
-      if current then fresh + settled else if typed.present && !stale then settled else Nil
+      val usual: List[Text] =
+        if current then fresh + settled else if typed.present && !stale then settled else Nil
+
+      if current && !masked then usual + entire else usual
 
     // Whether a request is waiting for a run.
-    def asked: Boolean = !broken && !current && (!fresh.nil || (!settled.nil && ready.nil))
+    def asked: Boolean =
+      !broken && !current && (!fresh.nil || !entire.nil || (!settled.nil && ready.nil))
 
     // Whether the text has changed since it was typed, and when its run is due.
     def edited: Boolean = !broken && typed.present && typed.lay(false)(_ != version)
@@ -178,6 +185,9 @@ object Agenda:
 
     def wholly(pace: Pace): Long =
       if saved.lay(false)(_ == version) then changed else changed + pace.longer
+
+    // Whether it is to be typed whole now, for a request which waits on that.
+    def pressed: Boolean = partial && !entire.nil
 
 final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
   import Agenda.{Cause, Entry, Running, Turn, Watch}
@@ -250,7 +260,7 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
   // The document is closed: a run of it is abandoned, and the requests which were waiting on
   // it are returned, to be told that they will not be answered.
   def close(path: Text, now: Long): List[Text] = lock:
-    val waiting = entry(path).lay(Nil): entry => entry.fresh + entry.settled
+    val waiting = entry(path).lay(Nil): entry => entry.fresh + entry.settled + entry.entire
     if running().lay(false)(_.path == path) then abandon(now)
     entries.remove(path)
     stirred.broadcast()
@@ -269,15 +279,29 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
 
         true
 
+  // A request which the last run of its document could not answer, since that run was made
+  // with masks, and which a run with none can: it waits for one, which is made at once.
+  // `false` if the document is not open, or its last run is not such a one, and there is
+  // then nothing to wait for.
+  def entirely(path: Text, id: Text): Boolean = lock:
+    entry(path).lay(false): entry =>
+      if !entry.partial then false else
+        put(path, entry.copy(entire = id :: entry.entire, used = tick()))
+        true
+
   // A request which is no longer wanted. `true` if it had not yet been answered. A run which
   // was begun for it goes on: it is of the newest text, which is wanted whoever asked.
   def withdraw(id: Text): Boolean = lock:
     var found = false
 
     entries.mapValuesInPlace: (path, entry) =>
-      if entry.fresh.has(id) || entry.settled.has(id) then
+      if entry.fresh.has(id) || entry.settled.has(id) || entry.entire.has(id) then
         found = true
-        entry.copy(fresh = entry.fresh.filter(_ != id), settled = entry.settled.filter(_ != id))
+
+        entry.copy
+          ( fresh   = entry.fresh.filter(_ != id),
+            settled = entry.settled.filter(_ != id),
+            entire  = entry.entire.filter(_ != id) )
       else
         entry
 
@@ -347,7 +371,8 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
           (resting() != 0 || !entry.behind)
 
   def awaited: Int = lock:
-    entries.valuesIterator.map { entry => (entry.fresh + entry.settled).stdlib.length }.sum
+    def waiting(entry: Entry): Int = (entry.fresh + entry.settled + entry.entire).stdlib.length
+    entries.valuesIterator.map(waiting(_)).sum
 
   // The version last typed of a document, if any has been.
   def typed(path: Text): Optional[Int] = lock(entry(path).let(_.typed))
@@ -363,8 +388,11 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
       var edited: Optional[(Text, Entry)] = Unset
       var behind: Optional[(Text, Entry)] = Unset
       var partial: Optional[(Text, Entry)] = Unset
+      var pressed: Optional[(Text, Entry)] = Unset
 
       entries.foreach: (path, entry) =>
+        if entry.pressed && pressed.lay(true)(_(1).used > entry.used) then pressed = (path, entry)
+
         if !entry.ready.nil && answer.lay(true)(_(1).used > entry.used) then answer = (path, entry)
         if entry.asked && asked.lay(true)(_(1).used > entry.used) then asked = (path, entry)
 
@@ -379,7 +407,13 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
 
       def answered: Optional[Turn] = answer.let: (path, entry) =>
         val requests = entry.ready
-        entries(path) = entry.copy(fresh = entry.fresh.filter(!requests.has(_)), settled = Nil)
+
+        entries(path) =
+          entry.copy
+            ( fresh   = entry.fresh.filter(!requests.has(_)),
+              settled = Nil,
+              entire  = entry.entire.filter(!requests.has(_)) )
+
         Turn.Answer(path, entry.typed.or(entry.version), requests.reverse)
 
       def run(found: Optional[(Text, Entry)], cause: Cause): Optional[Turn] =
@@ -412,7 +446,9 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
           rereads -= file
           Turn.Reread(file)
 
-      def urgent: Optional[Turn] = run(asked, Cause.Asked).or(run(editing, Cause.Edited))
+      // A document is typed whole without waiting, when a request waits on that.
+      def urgent: Optional[Turn] =
+        run(asked, Cause.Asked).or(run(editing, Cause.Edited)).or(run(pressed, Cause.Whole))
 
       def idle: Optional[Turn] =
         if calm > now then Unset else run(behind, Cause.Background).or(run(wholing, Cause.Whole))
@@ -497,13 +533,15 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
           put(run.path, entry.copy(thrown = run.version))
           Unset
         else
-          val waiting = entry.fresh + (if entry.typed.absent then entry.settled else Nil)
+          val waiting =
+            entry.fresh + entry.entire + (if entry.typed.absent then entry.settled else Nil)
 
           put
             ( run.path,
               entry.copy
                 ( failed  = run.version,
                   fresh   = Nil,
+                  entire  = Nil,
                   settled = if entry.typed.absent then Nil else entry.settled ) )
 
           waiting
@@ -518,13 +556,15 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
     if !end(id) then Nil else run.lay(Nil): run =>
       entry(run.path).lay(Nil): entry =>
         if entry.version != run.version then Nil else
-          val waiting = entry.fresh + (if entry.typed.absent then entry.settled else Nil)
+          val waiting =
+            entry.fresh + entry.entire + (if entry.typed.absent then entry.settled else Nil)
 
           put
             ( run.path,
               entry.copy
                 ( failed  = run.version,
                   fresh   = Nil,
+                  entire  = Nil,
                   settled = if entry.typed.absent then Nil else entry.settled ) )
 
           waiting

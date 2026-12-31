@@ -65,6 +65,18 @@ import anthology.driver.Interactive
 // can be masked is not typed (`Skipped`): the driver keeps what it last typed of the document,
 // which is what the other documents go on seeing.
 //
+// **What is spared** (§14.3). A text which differs from the last one typed whole only within
+// the bodies of definitions whose types are declared — which is to say, has its shape — is
+// typed **briefly**: every such body whose text is what it was then is replaced by `???`
+// between the parser and the typer, as a mask's is, and what the typer said within it when
+// it was last typed is said of it still, where it now is. So an edit within a body costs
+// that body and the document's signatures, a twelfth of the whole for a large one (§11). The
+// text last typed whole is the source's **ground**, and it is so for as long as nothing the
+// source was typed against has changed: another source's shape, or a file. A brief run's
+// tree is not the document's whole one: what is asked of a place it spared, or of the whole
+// of it, waits for a run of the whole, which the agenda makes when it is asked for, when the
+// text is saved, and on the longer pause.
+//
 // **What a mask may not be** (§4.1, fact 19): within an inline definition, or an argument of
 // an inline call; of a type which names something local, or which is no value's; in place of
 // a member, or of text which was taken away. Such a text is skipped, for now, where the
@@ -114,13 +126,26 @@ object Typing:
   private case class Shape(tops: List[Sources.Top], digest: Text):
     def lacks(that: Shape): Boolean = tops.stdlib.exists(!that.tops.stdlib.contains(_))
 
-  // The typed tree of a text which parsed, and that text.
-  private case class Reference(text: Text, tree: tpd.Tree)
+  // The typed tree of a text which parsed, and that text; and whether bodies of it were
+  // spared, whose expressions it then has not.
+  private case class Reference(text: Text, tree: tpd.Tree, spared: Boolean)
+
+  // The text of a source which was last typed whole, with its shape and what the typer said
+  // of it: what a brief run is measured from.
+  // `bodies` are the extents of the bodies no other source can see into, in their order.
+  private case class Ground
+    ( text: Text, shape: Shape, bodies: scala.List[(Int, Int)], remarks: scala.List[Remark] )
+
+  // A body which was spared: where it is, and where it began in the ground.
+  private case class Spared(start: Int, end: Int, was: Int)
 
   // What a run's replacement found, written on the session's thread and read when the run has
-  // returned.
+  // returned: the source's shape, the extents of the bodies no other source can see into,
+  // and those of them which were spared.
   private final class Note:
     val shape: Atomic[Optional[Shape]] = Atomic(Unset)
+    val bodies: ArrayBuffer[(Int, Int)] = ArrayBuffer()
+    val spared: ArrayBuffer[Spared] = ArrayBuffer()
 
   // Every driver which has been made, and every one of them the collector has taken back
   // (doc/lsp.md §14.5). They differ by the drivers there are; and by any which was let go and
@@ -135,6 +160,10 @@ object Typing:
   private def enrol(driver: Interactive): Unit =
     born.incrementAndGet()
     cleaner.register(driver, () => gone.incrementAndGet().unit).unit
+
+  // Whether bodies are spared at all: they are, unless the JVM is told `-Dfever.sparing=off`,
+  // which is there for telling a fault of sparing from one of the compiler's.
+  private val sparing: Boolean = java.lang.System.getProperty("fever.sparing") != "off"
 
   // A driver is made again when it has made this many runs: it has some 130,000 (fact 13).
   private val runs: Long = 100000L
@@ -177,8 +206,13 @@ object Typing:
 
   // What a source shows the others, read from its untyped tree. `text` is the text the tree
   // is of, and `stood` what each mask of it stands in for, as the reference's text has it:
-  // a masked text has the shape of its reference, wherever the rest of it is the same.
-  private def shape(tree: untpd.Tree, text: String, stood: scala.List[Cut])
+  // a masked text has the shape of its reference, wherever the rest of it is the same. The
+  // extents of the bodies it leaves out are added to `bodies`, if that is given.
+  private def shape
+    ( tree:   untpd.Tree,
+      text:   String,
+      stood:  scala.List[Cut],
+      bodies: Optional[ArrayBuffer[(Int, Int)]] = Unset )
     ( using Contexts.Context )
   :   Shape =
 
@@ -194,8 +228,9 @@ object Typing:
     def body(tree: untpd.ValOrDefDef): Unit =
       val rhs = tree.rhs
 
-      if !tree.tpt.isEmpty && !rhs.isEmpty && rhs.span.exists && !tree.mods.is(Flags.Inline)
-      then cuts += Cut(rhs.span.start, rhs.span.end, "")
+      if !tree.tpt.isEmpty && !rhs.isEmpty && rhs.span.exists && !tree.mods.is(Flags.Inline) then
+        cuts += Cut(rhs.span.start, rhs.span.end, "")
+        bodies.let(_ += ((rhs.span.start, rhs.span.end)))
 
     def member(tree: untpd.Tree): Unit = tree match
       case tree: untpd.ValOrDefDef => body(tree)
@@ -387,6 +422,59 @@ object Typing:
     val mapped = mapper.transform(tree)
     if missing() != 0 || found() != named.size then Unset else mapped
 
+  // The tree with `???` for the body of each definition whose body is one of `those`, which
+  // are bodies no other source can see into, as `shape` has them. Nothing within a
+  // definition is looked at: what is local to a body is typed with it or spared with it.
+  private def spare(tree: untpd.Tree, those: scala.collection.Set[(Int, Int)])
+    ( using Contexts.Context )
+  :   untpd.Tree =
+
+    def apart(tree: untpd.ValOrDefDef): Boolean =
+      val rhs = tree.rhs
+
+      !tree.tpt.isEmpty && !rhs.isEmpty && rhs.span.exists && !tree.mods.is(Flags.Inline) &&
+        those.contains((rhs.span.start, rhs.span.end))
+
+    object mapper extends untpd.UntypedTreeMap:
+      override def transform(tree: untpd.Tree)(using Contexts.Context): untpd.Tree = tree match
+        case tree: untpd.ValDef =>
+          if apart(tree) then cpy.ValDef(tree)(rhs = undefined(tree.rhs.span)) else tree
+
+        case tree: untpd.DefDef =>
+          if apart(tree) then cpy.DefDef(tree)(rhs = undefined(tree.rhs.span)) else tree
+
+        case tree: untpd.TypeDef =>
+          tree.rhs match
+            case template: untpd.Template => super.transform(tree)
+            case _                        => tree
+
+        case _: untpd.PackageDef | _: untpd.ModuleDef | _: untpd.Template =>
+          super.transform(tree)
+
+        case _: untpd.ExtMethods | _: untpd.Thicket =>
+          super.transform(tree)
+
+        case _ =>
+          tree
+
+    mapper.transform(tree)
+
+  // The bodies of a text which are, each, the text of the body which was in its place in the
+  // ground: there are as many, since the two have one shape, and they are in one order.
+  private def unchanged(ground: Ground, text: String, bodies: scala.List[(Int, Int)])
+  :   scala.List[Spared] =
+
+    if ground.bodies.length != bodies.length then scala.Nil else
+      bodies.lazyZip(ground.bodies).flatMap: (now, before) =>
+        val length: Int = now(1) - now(0)
+
+        val same: Boolean =
+          length == before(1) - before(0) && now(1) <= text.length &&
+            before(1) <= ground.text.length &&
+            text.regionMatches(now(0), ground.text.s, before(0), length)
+
+        if same then scala.List(Spared(now(0), now(1), before(0))) else scala.Nil
+
   private def span(mask: Masks.Mask): Spans.Span =
     Spans.Span(mask.extent.start, mask.extent.end)
 
@@ -403,13 +491,16 @@ object Typing:
     catch case NonFatal(error) => ()
 
   // A text of a source as the driver is given it: the text, which is filled if it has masks;
-  // the masks; the text their types are carried from; and the text as it is written, if
-  // that is another.
+  // the masks; the text their types are carried from; the text as it is written, if that is
+  // another; whether it may be typed briefly; and, once it has been, the extents of the
+  // bodies which were spared.
   private case class Draft
     ( text:   Text,
       masks:  List[Masks.Mask],
       basis:  Optional[Text],
-      source: Optional[Text] = Unset ):
+      source: Optional[Text]     = Unset,
+      brief:  Boolean            = false,
+      spared: scala.List[Spared] = scala.Nil ):
 
     def written: Text = source.or(text)
 
@@ -428,7 +519,7 @@ final class Typing
   ( options: List[Text], sources: List[Text], host: Typing.Host, budget: Long = Typing.budget )
 extends TypeLoop.Typist:
 
-  import Typing.{Cut, Draft, Mending, Note, Reference, Shape, Typed, Verdict}
+  import Typing.{Cut, Draft, Ground, Mending, Note, Reference, Shape, Spared, Typed, Verdict}
 
   private val session: juca.AtomicReference[Interactive] = juca.AtomicReference()
   private val generation: juca.AtomicLong = juca.AtomicLong()
@@ -452,6 +543,11 @@ extends TypeLoop.Typist:
   private val disk: HashMap[Text, Shape] = HashMap()
   private val references: HashMap[Text, Reference] = HashMap()
 
+  // The text of each source which was last typed whole in the driver there is, while what
+  // it was typed against is as it was; and how many runs have been brief.
+  private val grounds: HashMap[Text, Ground] = HashMap()
+  private val briefs: juca.AtomicLong = juca.AtomicLong()
+
   // What the driver last finished a run of, for each source; and the sources whose last run
   // did not finish. A run which is stopped has entered the source's definitions and not
   // typed them, and whatever is typed against them before the source is typed again is
@@ -469,6 +565,7 @@ extends TypeLoop.Typist:
   // How many drivers have been made, and how many runs the one there is has made.
   def drivers: Long = made.get
   def runs: Long = done.get
+  def brief: Long = briefs.get
   def live: Boolean = session.get != null
   override def worn: Boolean = spent.get >= budget
 
@@ -493,6 +590,7 @@ extends TypeLoop.Typist:
       shapes.clear()
       handed.clear()
       references.clear()
+      grounds.clear()
       settled.clear()
       marred.clear()
       unfit.clear()
@@ -528,6 +626,7 @@ extends TypeLoop.Typist:
     shapes.clear()
     handed.clear()
     references.clear()
+    grounds.clear()
     settled.clear()
     marred.clear()
     unfit.clear()
@@ -616,13 +715,20 @@ extends TypeLoop.Typist:
           val carried: Boolean = driver.ask: session =>
             wanted.forall(Typing.carried(reference, _)(using session.context).present)
 
-          if carried then Verdict.Ready else Verdict.Never(t"a mask cannot be stood for")
+          // A reference some of whose bodies were spared has not what was in them: it is
+          // typed whole, and asked again.
+          if carried then Verdict.Ready
+          else if reference.spared then Verdict.Wanting
+          else Verdict.Never(t"a mask cannot be stood for")
 
   // One run of the driver over a draft of a source, and what was noted of it. A run which
   // finishes is what the source is from now on; one which does not leaves it marred.
   private def attempt(driver: Interactive, file: Text, draft: Draft): (Outcome, Note) =
     val note: Note = Note()
     val carrying: Optional[Reference] = reference(file, draft)
+
+    val ground: Optional[Ground] =
+      if draft.brief && Typing.sparing then grounds.getOrElse(file, Unset) else Unset
 
     val stood: scala.List[Cut] = draft.masks.stdlib.map: mask =>
       val instead: String =
@@ -647,10 +753,32 @@ extends TypeLoop.Typist:
 
       // What was found to stand for every mask no longer does: the run is stopped, and the
       // source mended.
-      if replaced.absent then driver.cancel().unit
-      else note.shape() = Typing.shape(tree, draft.text.s, stood)
+      if replaced.absent then
+        driver.cancel()
+        tree
+      else
+        val bodies: ArrayBuffer[(Int, Int)] = ArrayBuffer()
+        val shape: Shape = Typing.shape(tree, draft.text.s, stood, bodies)
+        note.shape() = shape
+        note.bodies ++= bodies.sortBy(_(0))
 
-      replaced.or(tree)
+        // A draft which has the shape of its ground differs from it only within bodies no
+        // other source can see into, and those of them which do not differ are spared.
+        val brief: Optional[untpd.Tree] =
+          ground.let: ground =>
+            if ground.shape != shape then Unset else
+              val same: scala.List[Spared] =
+                Typing.unchanged(ground, draft.text.s, note.bodies.toList)
+
+              if same.isEmpty then Unset else
+                try
+                  val those = same.map { body => (body.start, body.end) }.toSet
+                  val spared: untpd.Tree = Typing.spare(replaced.or(tree), those)
+                  note.spared ++= same
+                  spared
+                catch case NonFatal(error) => Unset
+
+        brief.or(replaced.or(tree))
 
     done.incrementAndGet()
     spent.addAndGet(draft.text.length.toLong)
@@ -659,12 +787,27 @@ extends TypeLoop.Typist:
     outcome match
       // A run whose tree was never offered for replacement was of a text the parser had an
       // error in, which the driver has typed as the parser recovered it.
-      case Outcome.Finished(_) =>
+      case Outcome.Finished(diagnostics) =>
         if note.shape().absent then marred += file else
+          val spared: scala.List[Spared] = note.spared.toList
           marred -= file
-          settled(file) = draft
-          note.shape().let(shapes(file) = _)
-          if draft.masks.nil then refer(driver, file, draft.text)
+          settled(file) = draft.copy(spared = spared)
+
+          note.shape().let: shape =>
+            // What the other sources were typed against is no longer so, if this one shows
+            // them something else, or was not known to show them this: they have no ground.
+            if shapes.getOrElse(file, Unset).lay(true)(_ != shape)
+            then grounds.filterInPlace: (other, ground) => other == file
+
+            shapes(file) = shape
+
+            // A text typed whole, which parses, is the ground from now on.
+            if spared.isEmpty && draft.masks.nil then
+              grounds(file) =
+                Ground(draft.text, shape, note.bodies.toList, remarks(diagnostics, file))
+
+          if !spared.isEmpty then briefs.incrementAndGet()
+          if draft.masks.nil then refer(driver, file, draft.text, !spared.isEmpty)
 
       // A run which was stopped, or which threw, has entered what the source defines and
       // not typed it.
@@ -726,7 +869,7 @@ extends TypeLoop.Typist:
         host.parsed(document).let: parsed =>
           if parsed.version == revision.version then parsed else Unset
 
-      val masks: List[Masks.Mask] = if whole then Nil else parsed.lay(Nil)(_.masks)
+      val masks: List[Masks.Mask] = parsed.lay(Nil)(_.masks)
       val unsound: Boolean = parsed.lay(false)(!_.sound)
       val basis: Optional[Text] = parsed.let(_.basis).let(_.reference.revision.text)
 
@@ -736,8 +879,8 @@ extends TypeLoop.Typist:
         mask.named || (mask.form == Masks.Form.Insertion && mask.was.nil)
 
       val draft: Draft =
-        if masks.nil then Draft(revision.text, Nil, Unset)
-        else Draft(Masks.fill(revision.text, masks), masks, basis, revision.text)
+        if masks.nil then Draft(revision.text, Nil, Unset, brief = !whole)
+        else Draft(Masks.fill(revision.text, masks), masks, basis, revision.text, !whole)
 
       // A text which is not to be typed leaves its source as it was: which is to be mended,
       // if its last run was stopped.
@@ -806,20 +949,24 @@ extends TypeLoop.Typist:
         TypeLoop.Ending.Skipped(t"the text does not parse")
 
       case Outcome.Finished(diagnostics) =>
-        val said = remarks(diagnostics, file)
+        val spared: scala.List[Spared] = note.spared.toList
+        val said = remarks(diagnostics, file) ++ kept(file, spared)
         val parsers: scala.List[Remark] = parsed.lay(scala.Nil)(_.remarks.stdlib)
-        val typers = said.filter(!parsers.contains(_))
+        val typers = said.filter(!parsers.contains(_)).distinct
         val after: Optional[Shape] = note.shape()
         val moved: Boolean = after.lay(true): after => before.lay(true)(_ != after)
         val taken: Boolean = after.lay(false): after => before.lay(false)(_.lacks(after))
+        val partial: Boolean = !draft.masks.nil || !spared.isEmpty
 
         results.put
           ( document,
             Typed
-              ( revision.version, List.from(typers), !draft.masks.nil, moved, taken,
+              ( revision.version, List.from(typers), partial, moved, taken,
                 java.lang.System.nanoTime - start ) )
 
-        TypeLoop.Ending.Finished(false)
+        // A run which spared something is not the document's whole one, which is still to
+        // be made.
+        TypeLoop.Ending.Finished(!spared.isEmpty)
 
       case Outcome.Cancelled =>
         TypeLoop.Ending.Cancelled
@@ -838,9 +985,22 @@ extends TypeLoop.Typist:
   // The tree of a run of a text which parsed is what masks are measured from, until the
   // next. It may have errors of its own: a type which has one in it is not carried
   // (`portable`), and every other is what the typer made of that text.
-  private def refer(driver: Interactive, file: Text, text: Text): Unit =
+  private def refer(driver: Interactive, file: Text, text: Text, spared: Boolean): Unit =
     Optional(driver.ask(_.tree(file.s))).lay(references.remove(file).unit): tree =>
-      references(file) = Reference(text, tree)
+      references(file) = Reference(text, tree, spared)
+
+  // What the typer said, when a source's ground was typed, within the bodies a brief run
+  // spared: each where it now is, since a spared body is as it was, and has moved by as
+  // much as the text before it has grown.
+  private def kept(file: Text, spared: scala.List[Spared]): scala.List[Remark] =
+    grounds.getOrElse(file, Unset).lay(scala.Nil): ground =>
+      ground.remarks.flatMap: remark =>
+        val within: Option[Spared] = spared.find: body =>
+          body.was <= remark.extent.start && remark.extent.end <= body.was + body.end - body.start
+
+        within.toList.map: body =>
+          val moved: Int = body.start - body.was
+          remark.copy(extent = Extent(remark.extent.start + moved, remark.extent.end + moved))
 
   // ── what is not open ─────────────────────────────────────────────────────────────────────
 
@@ -856,6 +1016,9 @@ extends TypeLoop.Typist:
     shapes.remove(file)
     handed.remove(file)
     references.remove(file)
+
+    // What every source was typed against is no longer so: none of them has a ground.
+    grounds.clear()
 
     Optional(session.get).lay(false): driver =>
       if !exists then
@@ -893,13 +1056,14 @@ extends TypeLoop.Typist:
     catch case NonFatal(error) => Unset
 
   // The typed tier of a document's tokens is made, if it has not been, from the last run of
-  // it: which is to have been of `revision`, without masks, and the last of its source.
+  // it: which is to have been of `revision`, whole and without masks, and the last of its
+  // source.
   // `true` if there are now tokens which there were not. Asked on the typer's thread.
   def colour(document: Text, revision: Revision): Boolean =
     val file = host.file(document)
 
     val fit: Boolean = !marred.contains(file) && settled.getOrElse(file, Unset).lay(false): draft =>
-      draft.masks.nil && draft.text == revision.text
+      draft.masks.nil && draft.spared.isEmpty && draft.text == revision.text
 
     Optional(results.get(document)).lay(false): result =>
       if !fit || result.version != revision.version || result.masked || result.colours.present
@@ -908,6 +1072,22 @@ extends TypeLoop.Typist:
         paint(driver, file).lay(false): colours =>
           results.put(document, result.copy(colours = colours, tint = Colours.stamp(colours)))
           true
+
+  // Whether what is asked is not to be had from the last run of a document, though it was
+  // of `revision`, because the run was brief: the place is within a body it spared, or what
+  // is asked is of the whole document. A run of the whole is then what answers it. Asked on
+  // the typer's thread.
+  def wanting(document: Text, revision: Revision, method: Text, offset: Int): Boolean =
+    val file = host.file(document)
+
+    !marred.contains(file) && settled.getOrElse(file, Unset).lay(false): draft =>
+      val fit: Boolean =
+        draft.written == revision.text &&
+          Optional(results.get(document)).lay(false)(_.version == revision.version)
+
+      val entire: Boolean = method == Workspace.highlight || method == Workspace.inlay
+      def within: Boolean = draft.spared.exists: body => body.start <= offset && offset <= body.end
+      fit && !draft.spared.isEmpty && (entire || within)
 
   // What is asked about an offset of a document (`Inquiry`), or an extent of it which ends
   // at `until`, from the last run of it: which is to have been of `revision`, and the last
@@ -919,7 +1099,8 @@ extends TypeLoop.Typist:
     val file = host.file(document)
 
     val draft: Optional[Draft] =
-      if marred.contains(file) then Unset else settled.getOrElse(file, Unset)
+      if marred.contains(file) || wanting(document, revision, method, offset) then Unset
+      else settled.getOrElse(file, Unset)
 
     draft.let: draft =>
       val fit: Boolean =

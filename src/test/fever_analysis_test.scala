@@ -1791,6 +1791,48 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == List(t"type One 1 Background", t"idle"))
 
+      test(m"a request which waits for the whole document has it typed whole at once"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 0L)
+        desk.run(one, 2, masked = true)
+        val deferred = desk.agenda.entirely(one, t"q1")
+        val next = show(desk.agenda.step(0L))
+        val id = desk.agenda.begin(one, 2, Agenda.Cause.Whole, 0L)
+        desk.agenda.finish(id, false, 5*ms)
+        (deferred, next, show(desk.agenda.step(0L)), desk.agenda.awaited)
+
+      . assert(_ == (true, t"type One 2 Whole", t"answer One 2 q1", 0))
+
+      test(m"nothing waits for the whole of a document which was typed whole"):
+        val desk = typed()
+        (desk.agenda.entirely(one, t"q1"), show(desk.agenda.step(0L)), desk.agenda.awaited)
+
+      . assert(_ == (false, t"idle", 0))
+
+      test(m"what waits for the whole of a text which then changes waits for the new one's"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 0L)
+        desk.run(one, 2, masked = true)
+        desk.agenda.entirely(one, t"q1")
+        desk.agenda.change(one, 3, 0L)
+        val first = show(desk.agenda.step(0L))
+        desk.run(one, 3, masked = true)
+        val second = show(desk.agenda.step(0L))
+        val id = desk.agenda.begin(one, 3, Agenda.Cause.Whole, 0L)
+        desk.agenda.finish(id, false, 5*ms)
+        (first, second, show(desk.agenda.step(0L)))
+
+      . assert(_ == (t"type One 3 Asked", t"type One 3 Whole", t"answer One 3 q1"))
+
+      test(m"what waits for the whole of a document which is closed is given back"):
+        val desk = typed()
+        desk.agenda.change(one, 2, 0L)
+        desk.run(one, 2, masked = true)
+        desk.agenda.entirely(one, t"q1")
+        desk.agenda.close(one, 0L)
+
+      . assert(_ == List(t"q1"))
+
       test(m"a new driver which is asked for stops the run there is, and is made next"):
         val desk = typed()
         desk.agenda.change(one, 2, 0L)
@@ -2498,6 +2540,187 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
         (broken, drivers, runs >= 3L, said)
 
       . assert(_ == (List(t"nothing typed"), 2L, true, Nil))
+
+    suite(m"A body typed, and the rest spared"):
+      val ms: Long = 1000000L
+      val seconds = java.util.concurrent.TimeUnit.SECONDS
+
+      // The longer pause is a minute: a document is typed whole only when that is asked for.
+      val pace: Agenda.Pace = Agenda.Pace(10*ms, 60000*ms, 60000*ms, 3000*ms)
+
+      val text: Text =
+        t"package s\n\nobject S:\n  def one: Int = 1\n  def two: Int = \"two\"\n" +
+          t"  def three: Int =\n    val local: Int = one\n    local + 3\n"
+
+      // A workspace of one document, and what is said of it: for each version the typer
+      // reaches, where each thing it said begins and what that begins with; and for each
+      // request, what was answered.
+      class Desk(name: Text, first: Text = text):
+        val path: Text = t"/example/spared/$name.scala"
+
+        val slices: java.util.concurrent.LinkedBlockingQueue[(Int, List[(Int, Text)])] =
+          java.util.concurrent.LinkedBlockingQueue()
+
+        val answers: java.util.concurrent.LinkedBlockingQueue[(Text, Optional[Data])] =
+          java.util.concurrent.LinkedBlockingQueue()
+
+        val held: java.util.concurrent.atomic.AtomicReference[Text] =
+          java.util.concurrent.atomic.AtomicReference(first)
+
+        object outlet extends Workspace.Outlet:
+          def reached(document: Text, version: Int, count: Int, findings: Data): Unit = ()
+
+          def answered(request: Text, version: Int, payload: Data): Unit =
+            answers.put((request, payload))
+
+          def failed(request: Text, reason: Text, detail: Text): Unit =
+            answers.put((t"$request $reason", Unset))
+
+          override def typed(document: Text, version: Int, count: Int, findings: Data): Unit =
+            val said: List[(Int, Text)] = pyrocosm.Counsels.findings(findings).lay(Nil): slice =>
+              slice.findings.map: finding =>
+                (finding.start.or(-1), finding.message.s.takeWhile(_ != ':').trim.nn.tt)
+
+            slices.put((version, said))
+
+        val workspace: Workspace =
+          Workspace(t"spared $name", options, 8, outlet, Nil, pace)
+          . or(panic(m"the compiler refused the options"))
+
+        def now: Text = held.get.nn
+        def place(word: Text): Int = now.s.indexOf(word.s)
+
+        def edit(version: Int, from: Text, to: Text): Boolean =
+          val start: Int = place(from)
+          held.set(now.s.replace(from.s, to.s).nn.tt)
+          start >= 0 && workspace.change(path, version, List(Edit(start, start + from.length, to)))
+
+        // What the typer next says of a version, in the order of the text.
+        def typed(version: Int): List[(Int, Text)] =
+          var found: Optional[List[(Int, Text)]] = Unset
+          var waits: Int = 0
+
+          while found.absent && waits < 30 do
+            Optional(slices.poll(1L, seconds)).let: slice =>
+              if slice(0) == version then found = List.from(slice(1).stdlib.sortBy(_(0)))
+
+            waits += 1
+
+          found.or(List((-1, t"nothing typed")))
+
+        // What a name is said to be, at a version; or what was said of the request.
+        def hover(id: Text, word: Text, version: Int): Text =
+          val query: Data = pyrocosm.Counsels.payload(pyrocosm.Spot(place(word) + 1))
+          workspace.ask(id, path, Workspace.hover, query, version)
+
+          Optional(answers.poll(30L, seconds)).lay(t"nothing answered"): answer =>
+            answer(1).let(pyrocosm.Counsels.hover(_)).lay(answer(0))(_.signature)
+
+        workspace.open(path, first, 1)
+
+      val desk: Desk = Desk(t"S")
+
+      test(m"a document is typed whole at first, and what is said of it is where it is"):
+        val said = desk.typed(1)
+        (said, desk.workspace.brief)
+
+      . assert(_ == (List((text.s.indexOf("\"two\""), t"Found")), 0L))
+
+      test(m"an edit within a body types that body, and what was said of another is said still"):
+        desk.edit(2, t"def one: Int = 1", t"def one: Int = 11")
+        val wanted: List[(Int, Text)] = List((desk.place(t"\"two\""), t"Found"))
+        val said = desk.typed(2)
+        (said == wanted, desk.workspace.brief)
+
+      . assert(_ == (true, 1L))
+
+      test(m"what the typer says within the body which was edited is said with it"):
+        desk.edit(3, t"def one: Int = 11", t"def one: Int = true")
+
+        val wanted: List[(Int, Text)] =
+          List((desk.place(t"true"), t"Found"), (desk.place(t"\"two\""), t"Found"))
+
+        val said = desk.typed(3)
+        (said == wanted, desk.workspace.brief)
+
+      . assert(_ == (true, 2L))
+
+      test(m"a name which was not spared is answered from that run, and no other is made"):
+        val before: Long = desk.workspace.begun
+        val said = desk.hover(t"h1", t"one: Int = true", 3)
+        (said, desk.workspace.begun - before)
+
+      . assert(_ == (t"def one: Int", 0L))
+
+      test(m"a name within a body which was spared waits for the whole document, and is answered"):
+        val before: Long = desk.workspace.begun
+        val said: Text = desk.hover(t"h2", t"local + 3", 3)
+        (said, desk.workspace.begun - before, desk.workspace.brief)
+
+      . assert(_ == (t"val local: Int", 1L, 2L))
+
+      test(m"a document which has been typed whole is the ground of what follows"):
+        desk.edit(4, t"local + 3", t"local + 33")
+
+        val wanted: List[(Int, Text)] =
+          List((desk.place(t"true"), t"Found"), (desk.place(t"\"two\""), t"Found"))
+
+        val said = desk.typed(4)
+        (said == wanted, desk.workspace.brief)
+
+      . assert(_ == (true, 3L))
+
+      test(m"an edit to a signature types the whole document"):
+        desk.edit(5, t"def two: Int", t"def two: String")
+        val said = desk.typed(5)
+        (said == List((desk.place(t"true"), t"Found")), desk.workspace.brief)
+
+      . assert(_ == (true, 3L))
+
+      test(m"an edit which mends a body is said to have, and the rest is as it was"):
+        desk.edit(6, t"def one: Int = true", t"def one: Int = 1")
+        val said = desk.typed(6)
+        (said, desk.workspace.brief)
+
+      . assert(_ == (Nil, 4L))
+
+      test(m"a text which does not parse within a body is typed with its mask, and briefly"):
+        desk.edit(7, t"local + 33", t"local + (")
+        val said = desk.typed(7)
+        (said, desk.workspace.brief)
+
+      . assert(_ == (Nil, 5L))
+
+      test(m"a workspace which is shut has nothing waiting"):
+        desk.workspace.shut()
+        desk.workspace.awaited
+
+      . assert(_ == 0)
+
+      val between: Text =
+        t"package t\n\nobject T:\n  def one: Int = 1\n  def two: Int =\n" +
+          t"    val inner: Int = \"two\"\n    inner\n\n  def three: Int = 3\n"
+
+      val other: Desk = Desk(t"T", between)
+
+      test(m"bodies which are edited either side of another leave it spared"):
+        val first = other.typed(1)
+        other.edit(2, t"def one: Int = 1", t"def one: Int = 111")
+        val second = other.typed(2)
+        other.edit(3, t"def three: Int = 3", t"def three: Int = 33")
+        val wanted: List[(Int, Text)] = List((other.place(t"\"two\""), t"Found"))
+        val third = other.typed(3)
+        (first.stdlib.length, second == wanted, third == wanted, other.workspace.brief)
+
+      . assert(_ == (1, true, true, 2L))
+
+      test(m"and what is asked within it is answered once the document is typed whole"):
+        val before: Long = other.workspace.begun
+        val said: Text = other.hover(t"h3", t"inner: Int", 3)
+        other.workspace.shut()
+        (said, other.workspace.begun - before)
+
+      . assert(_ == (t"val inner: Int", 1L))
 
     suite(m"The tokens"):
       val ms: Long = 1000000L

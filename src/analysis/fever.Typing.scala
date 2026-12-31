@@ -494,6 +494,18 @@ object Typing:
   private def span(mask: Masks.Mask): Spans.Span =
     Spans.Span(mask.extent.start, mask.extent.end)
 
+  // What the compiler is given beside a configuration's options. When it says that a given
+  // or a member is not found, it looks through the whole classpath for an import which
+  // would find one, for as long as eight seconds: which a text has at every key while a
+  // name is half written, and which has been seen to exhaust the stack (doc/lsp.md §15).
+  // It is not to look, as the compiler's own presentation compiler has it not, unless the
+  // configuration itself says for how long.
+  private val suggestion: Text = t"-Ximport-suggestion-timeout"
+
+  private[fever] def arguments(options: List[Text]): List[Text] =
+    if options.has(suggestion) then t"-color:never" :: options
+    else t"-color:never" :: suggestion :: t"0" :: options
+
   // The compiler's driver, when a run ends, gives an error for its info to whatever the
   // typed tree names which nothing has completed. Every constructor names `scala.Unit`, so a
   // driver whose first source does not write it has it spoiled for good, and a later run
@@ -618,7 +630,7 @@ extends TypeLoop.Typist:
       unfit.clear()
       results.clear()
       buffers.each: (file, text) => handed(file) = text
-      val arguments: scala.List[String] = (t"-color:never" :: options).map(_.s).stdlib
+      val arguments: scala.List[String] = Typing.arguments(options).map(_.s).stdlib
       val texts: scala.List[(String, String)] = buffers.stdlib.map: (file, text) => (file.s, text.s)
       val accepted = fresh.open(arguments, texts, rest.toList)
 

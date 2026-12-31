@@ -2541,6 +2541,17 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == (List(t"nothing typed"), 2L, true, Nil))
 
+    suite(m"What the typer's compiler is given"):
+      test(m"it is not to look for an import to suggest"):
+        Typing.arguments(List(t"-feature"))
+
+      . assert(_ == List(t"-color:never", t"-Ximport-suggestion-timeout", t"0", t"-feature"))
+
+      test(m"unless the configuration says for how long it may"):
+        Typing.arguments(List(t"-Ximport-suggestion-timeout", t"500", t"-feature"))
+
+      . assert(_ == List(t"-color:never", t"-Ximport-suggestion-timeout", t"500", t"-feature"))
+
     suite(m"A body typed, and the rest spared"):
       val ms: Long = 1000000L
       val seconds = java.util.concurrent.TimeUnit.SECONDS

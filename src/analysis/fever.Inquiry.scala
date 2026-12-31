@@ -716,15 +716,79 @@ object Inquiry:
 
     ordered.foreach: (near, label, completion) => completion.lay(word(label))(entry(_))
 
+    // The receiver's type is a subject of its own, after the candidates', by which another
+    // tool may offer what is not in scope here.
+    val receiving: Optional[Int] = receiver.let: symbol =>
+      val ordinal: Int = candidates.length
+      val key: Optional[Text] = Inquiry.key(symbol)
+
+      subjects +=
+        pyrocosm.Subject
+          ( ordinal = ordinal,
+            sort    = sort(symbol),
+            role    = pyrocosm.Role.Use,
+            key     = key,
+            name    = if key.present then Unset else name(symbol) )
+
+      ordinal
+
+    val importsAt: Optional[Int] =
+      try importing(context.compilationUnit.tpdTree) catch case NonFatal(error) => Unset
+
     val said: pyrocosm.Candidates =
       pyrocosm.Candidates
         ( start      = start.min(offset),
           end        = offset,
           partial    = false,
           candidates = List.from(candidates),
-          subjects   = List.from(subjects) )
+          subjects   = List.from(subjects),
+          receiver   = receiving,
+          importsAt  = importsAt )
 
     Offer(tag, said, offered.toList)
+
+  // Where a line which imports something may be put in a source, which is where a line
+  // begins: after the last of the imports its statements begin with; or else after its
+  // package clause; or else before its first statement, and the lines of comment directly
+  // above that, which go with it. Nothing, if there is no line there to begin.
+  def importing(root: tpd.Tree)(using context: Context): Optional[Int] =
+    val text: String = String(context.compilationUnit.source.content())
+
+    def after(offset: Int): Optional[Int] =
+      val end: Int = text.indexOf('\n', offset)
+      if end < 0 then Unset else end + 1
+
+    def begun(offset: Int): Int = text.lastIndexOf('\n', offset - 1) + 1
+
+    def above(start: Int): Int =
+      if start == 0 then 0 else
+        val previous: Int = begun(start - 1)
+        val line: String = text.substring(previous, start - 1).nn.trim.nn
+        val opened: Boolean = line.startsWith("//") || line.startsWith("/*")
+        if opened || line.startsWith("*") || line.endsWith("*/") then above(previous) else start
+
+    def within(tree: tpd.Tree): Optional[Int] = tree match
+      case tree: tpd.PackageDef =>
+        val stats: scala.List[tpd.Tree] = tree.stats.filter(_.span.exists)
+
+        val imports: scala.List[tpd.Tree] = stats.takeWhile:
+          case _: tpd.Import => true
+          case _             => false
+
+        stats.headOption match
+          case Some(inner: tpd.PackageDef) =>
+            within(inner)
+
+          case first =>
+            if !imports.isEmpty then after(imports.last.span.end)
+            else if tree.pid.span.exists && !tree.pid.symbol.isEmptyPackage
+            then after(tree.pid.span.end)
+            else Optional(first.orNull).let: first => above(begun(first.span.start))
+
+      case _ =>
+        Unset
+
+    within(root)
 
   // More of a candidate which was offered (`completionItem/resolve`): its symbol is the one
   // subject, which has no extent, since it is not written yet; its declaration; the type it

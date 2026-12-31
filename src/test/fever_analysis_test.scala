@@ -3358,6 +3358,53 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == List(false, true, false, true))
 
+      // What may be written at a place of another document, which is opened for it: the
+      // receiver's subject, as its address and its sort, and where an import may be put.
+      def prompted(id: Text, name: Text, written: Text, before: Text)
+      :   Optional[(Optional[Text], Optional[Int])] =
+
+        val offset: Int = written.s.indexOf(before.s) + before.length
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(offset))
+        workspace.open(file(name), written, 1, group = t"otter")
+        workspace.ask(id, file(name), Workspace.completion, query, 1)
+
+        Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+        . let(_(2)).let(pyrocosm.Counsels.candidates(_)).let: said =>
+            val receiver: Optional[Text] = said.receiver.let: ordinal =>
+              val found: List[Text] = said.subjects.filter(_.ordinal == ordinal).map: subject =>
+                t"${subject.key.or(t"")} ${pyrocosm.Counsels.word(subject.sort)}"
+
+              found.stdlib.mkString(";").tt
+
+            (receiver, said.importsAt)
+
+      val importer: Text =
+        t"package p\n\nimport scala.collection.mutable\nimport scala.util.Try\n\n" +
+          t"object M:\n  val made = mutable.ArrayBuffer(1).app\n  val more = made\n"
+
+      test(m"after a dot the receiver's type is a subject, and an import goes after the last"):
+        prompted(t"i1", t"M", importer, t").app")
+
+      . assert: said =>
+          said ==
+            ( t"scala.collection.mutable.ArrayBuffer class",
+              importer.s.indexOf("\nobject M") )
+
+      test(m"with no dot there is no receiver, and with no import it goes after the package"):
+        val (shown, said) = written(t"i2", place(text, t"one", 2))
+        said.let: said => (said.receiver, said.importsAt)
+
+      . assert(_ == (Unset, text.s.indexOf("\nobject A")))
+
+      val unpacked: Text =
+        t"// A source of no package.\n\n/** What it is. */\nobject N:\n  val n = 1.toS\n" +
+          t"  val m = n\n"
+
+      test(m"and with neither, before the first statement and the comment which is above it"):
+        prompted(t"i3", t"N", unpacked, t"1.toS")
+
+      . assert(_ == (t"scala.Int class", unpacked.s.indexOf("/** What")))
+
       test(m"within a call, each declaration it may be of, the one it is, and the parameter"):
         val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(place(text, t"twice") + 5))
         workspace.ask(t"g1", file(t"A"), Workspace.signature, query, 1)

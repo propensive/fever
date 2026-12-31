@@ -1061,3 +1061,45 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
         (strained(1), strained(2), strained(3))
 
       . assert(_ == (true, true, t"h2 def size: Int"))
+
+      // One module, and a heap which is said once to be over its allowance, when its driver
+      // has made a run, which is here enough for making it again to be worth it: it is made
+      // again, and is not given up.
+      val recycled: (Long, Boolean, Boolean, Boolean, Long, Long, Text) =
+        supervise:
+          val over: juc.atomic.AtomicBoolean = juc.atomic.AtomicBoolean(false)
+
+          def held(settled: Boolean): Long =
+            if !over.get then 0L else
+              if settled then over.set(false)
+              1000L
+
+          val means: Counsellor.Means =
+            Counsellor.Means(allowance = 100L, settle = 0L, wear = 1L, heap = held(_))
+
+          val service: Counsellor =
+            Counsellor(t"1.2.3", List(t"fever", t"daemon"), options, linger = 200L, means = means)
+
+          val (near, far) = Liaison.pair()
+          val front: Front = Front(far)
+          val conversing = async(service.converse(near))
+          front.message()
+          front.say(Counsel.Opened(t"otter", file, t"scala", 1, Unset), Counsels.payload(sound))
+          front.say(module(file, t"example/core", t"stamp-1"))
+          heard(front, 1)
+          hover(front, t"h1", file, sound, t"number")
+          val one: Optional[Workspace] = service.configuration(t"stamp-1")
+          val before: Long = one.lay(0L)(_.drivers)
+          over.set(true)
+          val counted: Boolean = eventually(service.recycled == 1L)
+          val again: Boolean = eventually(one.lay(false) { home => home.drivers == before + 1 })
+          val kept: Boolean = !one.lay(true)(_.parked)
+          val named: Text = hover(front, t"h2", file, sound, t"number")
+          front.close()
+          conversing.await()
+          (before, counted, again, kept, service.parked, service.strained, named)
+
+      test(m"over its allowance, a driver which has made its runs is made again, and not given up"):
+        recycled
+
+      . assert(_ == (1L, true, true, true, 0L, 0L, t"h2 def number: Int"))

@@ -32,6 +32,7 @@
                                                                                                   */
 package fever
 
+import java.lang.management as jlm
 import java.util.concurrent as juc
 import java.util.concurrent.atomic as juca
 
@@ -93,24 +94,70 @@ object Counsellor:
 
     library + syntax
 
-  // How much of the heap is in use, in bytes: after a collection, if it is to be `settled`,
-  // which is what an allowance is held against, and costs a pause.
+  // How much of the heap is in use, in bytes. `settled`, it is after a collection made now,
+  // which costs a pause, and is what an allowance is held against. Otherwise it is what the
+  // heap held after the collection the JVM last made of its own accord (doc/lsp.md §14.2),
+  // which costs nothing to ask: it may count what an older generation has not been cleared
+  // of yet, and so says only that a collection is worth its pause. What is in use at the
+  // moment would say so far too often, since most of it is what the last run left to be
+  // collected. Before any collection, or where the JVM does not say, it is that all the same.
   def heap(settled: Boolean): Long =
     val runtime: java.lang.Runtime = java.lang.Runtime.getRuntime.nn
-    if settled then runtime.gc()
-    runtime.totalMemory - runtime.freeMemory
+
+    if settled then
+      runtime.gc()
+      runtime.totalMemory - runtime.freeMemory
+    else
+      collected.or(runtime.totalMemory - runtime.freeMemory)
+
+  // The names of the heap's pools, which the JVM's collectors say their figures by.
+  private lazy val pools: _root_.scala.collection.immutable.Set[String] =
+    val found: _root_.scala.collection.mutable.HashSet[String] =
+      _root_.scala.collection.mutable.HashSet()
+
+    jlm.ManagementFactory.getMemoryPoolMXBeans.nn.forEach: pool =>
+      if pool.nn.getType == jlm.MemoryType.HEAP then found += pool.nn.getName.nn
+
+    found.toSet
+
+  // What the heap held after the last collection of any collector's, if one has been made.
+  private def collected: Optional[Long] =
+    try
+      var latest: Long = -1L
+      var held: Optional[Long] = Unset
+
+      jlm.ManagementFactory.getGarbageCollectorMXBeans.nn.forEach:
+        case collector: com.sun.management.GarbageCollectorMXBean =>
+          Optional(collector.getLastGcInfo).let: last =>
+            if last.getEndTime > latest then
+              latest = last.getEndTime
+              var sum: Long = 0L
+
+              last.getMemoryUsageAfterGc.nn.forEach: (pool, usage) =>
+                if pools.contains(pool.nn) then sum += usage.nn.getUsed
+
+              held = sum
+
+        case _ =>
+          ()
+
+      held
+
+    catch case error: Exception => Unset
 
   // What the service keeps within (doc/lsp.md §14.2): a driver is the unit memory is given
   // back by, and a workspace which is parked has given its up. `live` is how many workspaces
   // may have a driver at once; `idle` how long, in milliseconds, one keeps a driver of which
-  // nothing is asked; `allowance` the heap in use, in bytes, beyond which the workspace used
-  // least recently gives its up; `settle` how often at most, in milliseconds, the heap is
-  // collected to learn that; and `heap` what says how much is in use. All are first figures.
+  // nothing is asked; `allowance` the heap in use, in bytes, beyond which memory is given
+  // back; `settle` how often at most, in milliseconds, the heap is collected to learn that;
+  // `wear` how many runs a driver has made before making it again gives anything back; and
+  // `heap` what says how much is in use. All are first figures.
   case class Means
     ( live:      Int             = 4,
       idle:      Long            = 600000L,
       allowance: Long            = java.lang.Runtime.getRuntime.nn.maxMemory/2,
       settle:    Long            = 30000L,
+      wear:      Long            = 64L,
       heap:      Boolean -> Long = heap(_) )
 
   // What a document says of itself which says what it is compiled with, as a script of Fever's
@@ -219,10 +266,14 @@ extends LspService(t"fever", release):
   private val vacated: juc.ConcurrentHashMap[Text, juca.AtomicLong] = juc.ConcurrentHashMap()
   private val sweeping: juca.AtomicBoolean = juca.AtomicBoolean()
 
-  // How many times a workspace has given up its driver; how many times the heap was over its
-  // allowance with nothing left to give up; and when the heap was last collected to be read.
+  // How many times a workspace has given up its driver; how many times one has been told to
+  // make its own again, for the heap; how many times the heap was over its allowance with
+  // nothing left to give up, and when that was last said; and when the heap was last
+  // collected to be read.
   private val parkings: juca.AtomicLong = juca.AtomicLong()
+  private val recyclings: juca.AtomicLong = juca.AtomicLong()
   private val straits: juca.AtomicLong = juca.AtomicLong()
+  private val warned: juca.AtomicLong = juca.AtomicLong(Long.MinValue)
   private val settled: juca.AtomicLong = juca.AtomicLong(Long.MinValue)
 
   // The documents which say what they are compiled with, each with the beginning of it which
@@ -370,10 +421,10 @@ extends LspService(t"fever", release):
 
   // Drivers are given up, by the workspaces used least recently, until the service is
   // within its means: one of which nothing has been asked for a while; any beyond the
-  // number which may have one; and one more, if the heap is over its allowance after a
-  // collection, which is asked for no more often than `settle`. The workspace used most
-  // recently keeps its driver whatever the heap is: there is then nothing left to give up,
-  // which is counted, since it is a fault to be found. Within `making`.
+  // number which may have one; and, if the heap is over its allowance, what `relieve` has
+  // given back. The heap is held against the allowance after a collection, which is asked
+  // for no more often than `settle`, and only when what the JVM's last collection left says
+  // it is worth asking. Within `making`.
   private def husband(): Unit =
     val now: Long = java.lang.System.nanoTime
     val before: scala.List[Workspace] = awake()
@@ -391,8 +442,37 @@ extends LspService(t"fever", release):
     if !left.isEmpty && due && means.heap(false) > means.allowance then
       settled.set(now)
 
-      if means.heap(true) > means.allowance then
-        if left.length > 1 then park(left.head) else straits.incrementAndGet().unit
+      if means.heap(true) > means.allowance then relieve(left, now)
+
+  // The heap is over its allowance, and one thing is done about it, the next being left to
+  // the next time it is found so (doc/lsp.md §14.2). The driver which has made most runs is
+  // made again, if it has made enough for that to give anything back: what its runs have
+  // left goes with it, and its documents are typed again in the background. Otherwise the
+  // workspace used least recently gives its driver up. The one used most recently keeps its
+  // own whatever the heap is: there is then nothing left to give, which is counted and
+  // said, no more often than every ten minutes, since it is a fault to be found.
+  private def relieve(left: scala.List[Workspace], now: Long): Unit =
+    val worn: scala.List[Workspace] = left.filter(_.runs >= means.wear.max(1L)).sortBy(-_.runs)
+
+    if !worn.isEmpty then
+      worn.head.recycle()
+      recyclings.incrementAndGet().unit
+    else if left.length > 1 then
+      park(left.head)
+    else
+      straits.incrementAndGet()
+
+      if warned.get == Long.MinValue || now - warned.get >= 600000L*1000000L then
+        warned.set(now)
+        val megabyte: Long = 1024L*1024L
+
+        val allowed: Text = (means.allowance/megabyte).toString.tt
+
+        val said: Text =
+          t"fever: the heap is over its allowance of $allowed MB with one workspace's driver " +
+            t"left, which is kept"
+
+        notice(t"warning", said).unit
 
   // A workspace which had given its driver up, and is making one again for what was just
   // asked of it or changed in it, is one more with a driver: another gives its up at once,
@@ -430,9 +510,11 @@ extends LspService(t"fever", release):
   def veils: Int = selves.size
 
   // How many workspaces have a driver or are about to; how many times one has given its up;
-  // and how many times the heap was over its allowance with none left to give.
+  // how many times one has made its own again for the heap; and how many times the heap was
+  // over its allowance with none left to give.
   def drivers: Int = making(awake().length)
   def parked: Long = parkings.get
+  def recycled: Long = recyclings.get
   def strained: Long = straits.get
 
   // ── a document which says what it is compiled with ───────────────────────────────────────

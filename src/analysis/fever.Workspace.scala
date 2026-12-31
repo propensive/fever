@@ -552,6 +552,10 @@ final class Workspace private
   // asked of one of them, or one is opened or changed (doc/lsp.md §14.2).
   def park(): Unit = agenda.let(_.rest(now))
 
+  // The driver is let go, and made again at once: what its runs have left in it goes with
+  // it, and its documents are typed again in the background.
+  def recycle(): Unit = agenda.let(_.renew(now))
+
   // Whether the parser's thread has yet to end.
   def alive: Boolean = loop.alive
 

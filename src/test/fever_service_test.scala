@@ -646,6 +646,27 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
 
       . assert(_ == (0, 0, 0, 0))
 
+    suite(m"A document which says what it is compiled with"):
+      test(m"a veil makes spaces of a beginning, and leaves the ends of its lines"):
+        Counsellor.veiled(t"#!x\nab\n##\nval a = 1\n", 9)
+
+      . assert(_ == t"   \n  \n  \nval a = 1\n")
+
+      test(m"a text with no veil is itself"):
+        Counsellor.veiled(t"val a = 1\n", 0)
+
+      . assert(_ == t"val a = 1\n")
+
+      test(m"the difference of two texts is the one edit between what they share"):
+        Counsellor.difference(t"val one = 1\n", t"val three = 1\n")
+
+      . assert(_ == Edit(4, 6, t"thre"))
+
+      test(m"texts which are the same differ by nothing"):
+        Counsellor.difference(t"val one = 1\n", t"val one = 1\n")
+
+      . assert(_ == Edit(12, 12, t""))
+
     suite(m"A document's configuration"):
       val wrong: Text = t"package example\nobject Typed:\n  def number: Int = \"no\"\n"
       val quote: Int = wrong.s.indexOf("\"no\"")

@@ -64,7 +64,7 @@ object Counsel:
   private def release: Text =
     pyrocosm.Resources.text(t"META-INF/pyrocosm/fever/version").let(_.trim).or(t"unknown")
 
-  val service: Counsellor = Counsellor.daemon(release)
+  val service: Counsellor = Counsellor.daemon(release, Script.own)
 
 // Fever's own exit statuses, numbered from 32 as every tool's own are. The conditions every tool
 // has are Pyrocosm's, and Fever declares none for them: a script which does not compile ends with

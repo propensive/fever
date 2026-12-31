@@ -114,6 +114,34 @@ def main(using Runtime): Unit =
 
       . assert(_ == List(1))
 
+      test(m"a script's header ends at the end of its `##` line"):
+        Script.veil(t"#!/usr/bin/env fever\nlanguage scala\n##\ndef main(using Runtime) = ()\n")
+
+      . assert(_ == 38)
+
+      test(m"a text which does not begin with an interpreter directive has no header to veil"):
+        Script.veil(t"language scala\n##\n")
+
+      . assert(_ == Unset)
+
+      test(m"nor has one which has no `##` line"):
+        Script.veil(t"#!/usr/bin/env fever\nlanguage scala\n")
+
+      . assert(_ == Unset)
+
+      test(m"a script says the options and the classpath its header does"):
+        Script.own(t"/work/tools/greet", hello).let: own =>
+          ( own.veil == hello.s.indexOf("##") + 2, own.options.let(_.has(t"-deprecation")),
+            own.classpath.has(t"/work/tools/lib/extras.jar") )
+
+      . assert(_ == (true, true, true))
+
+      test(m"a header which cannot be read still veils what it is of"):
+        Script.own(t"/work/greet", t"#!/usr/bin/env fever\nlanguage rust\n##\n").let: own =>
+          (own.veil, own.options.absent)
+
+      . assert(_ == (37, true))
+
       test(m"`resident` is a flag: its presence alone marks the script"):
         Script.parse(t"language scala\nresident\n##\n").header
 

@@ -93,8 +93,61 @@ object Counsellor:
 
     library + syntax
 
+  // What a document says of itself which says what it is compiled with, as a script of Fever's
+  // does in its header (the master design, §3.6): how much of its beginning is not Scala, and
+  // the options and the classpath, if what says them can be read. Which documents these are,
+  // and how they say it, is not the service's to know: it is told by what it is made with.
+  case class Own(veil: Int, options: Optional[List[Text]], classpath: List[Text])
+
+  // The beginning of a document which is not Scala, as the editor has it: the parser and the
+  // typer have spaces for it.
+  private case class Self(header: Text)
+
+  // The name a document's source has for the compiler, which takes none that has not the
+  // ending of a Scala source: and a script's file has often no ending at all.
+  def source(path: Text): Text = if path.ends(t".scala") then path else t"$path.scala"
+
+  // A text with its first `veil` characters made spaces, but for the ends of its lines: every
+  // offset and every line of it is then what it was.
+  def veiled(text: Text, veil: Int): Text =
+    if veil <= 0 then text else
+      val string: String = text.s
+      val end: Int = veil.min(string.length)
+      val builder = java.lang.StringBuilder(string.length)
+      var index: Int = 0
+
+      while index < end do
+        val char: Char = string.charAt(index)
+        builder.append(if char == '\n' || char == '\r' then char else ' ')
+        index += 1
+
+      builder.append(string, end, string.length)
+      builder.toString.tt
+
+  // The one edit which makes `after` of `before`: of what is between what they begin alike
+  // with and what they end alike with.
+  def difference(before: Text, after: Text): Edit =
+    val old: String = before.s
+    val now: String = after.s
+    val limit: Int = old.length.min(now.length)
+    var prefix: Int = 0
+    var suffix: Int = 0
+
+    while prefix < limit && old.charAt(prefix) == now.charAt(prefix) do prefix += 1
+
+    while
+      suffix < limit - prefix &&
+        old.charAt(old.length - 1 - suffix) == now.charAt(now.length - 1 - suffix)
+    do suffix += 1
+
+    Edit(prefix, old.length - suffix, now.substring(prefix, now.length - suffix).nn.tt)
+
   // The service as Fever's daemon runs it: started again by `fever`, as any command of it is.
-  def daemon(release: Text): Counsellor = Counsellor(release, List(t"fever", t"about"), standing)
+  // `own` is what a document says of itself, if it is one which does.
+  def daemon(release: Text, own: (Text, Text) -> Optional[Own] = (path, text) => Unset)
+  :   Counsellor =
+
+    Counsellor(release, List(t"fever", t"about"), standing, own = own)
 
   // A document an editor has open: whose it is; whether the last slice of the parser's
   // diagnostics published for it had nothing in it, and the last of the typer's; and the
@@ -107,10 +160,11 @@ class Counsellor
     command:  List[Text],
     options:  List[Text],
     capacity: Int  = Counsellor.capacity,
-    linger:   Long = Counsellor.linger )
+    linger:   Long = Counsellor.linger,
+    own:      (Text, Text) -> Optional[Counsellor.Own] = (path, text) => Unset )
 extends LspService(t"fever", release):
 
-  import Counsellor.Held
+  import Counsellor.{Held, Own, Self}
 
   def launcher: List[Text] = command
 
@@ -143,6 +197,10 @@ extends LspService(t"fever", release):
   // The configurations whose workspaces no document is of, and when each came to be so.
   private val vacated: juc.ConcurrentHashMap[Text, juca.AtomicLong] = juc.ConcurrentHashMap()
   private val sweeping: juca.AtomicBoolean = juca.AtomicBoolean()
+
+  // The documents which say what they are compiled with, each with the beginning of it which
+  // is veiled.
+  private val selves: juc.ConcurrentHashMap[Text, Self] = juc.ConcurrentHashMap()
 
   private val making: Mutex = Mutex()
 
@@ -210,6 +268,7 @@ extends LspService(t"fever", release):
     homes.clear()
     vacated.clear()
     places.clear()
+    selves.clear()
     held.clear()
     asked.clear()
 
@@ -292,12 +351,77 @@ extends LspService(t"fever", release):
   def parsing: Optional[Workspace] = workspace
   def configurations: Int = homes.size
   def configuration(key: Text): Optional[Workspace] = Optional(homes.get(key))
+  def veils: Int = selves.size
+
+  // ── a document which says what it is compiled with ───────────────────────────────────────
+
+  // How much of a document's text is veiled, as the text says of itself, which is noted:
+  // the beginning is kept as the editor has it, since the workspace has spaces for it.
+  private def veil(document: Text, text: Text, said: Optional[Own]): Int =
+    val veil: Int = said.lay(0)(_.veil).min(text.length).max(0)
+
+    if veil > 0 then selves.put(document, Self(text.s.substring(0, veil).nn.tt))
+    else selves.remove(document)
+
+    veil
+
+  // What a text says of itself, if anything: nothing, if what reads it fails.
+  private def says(path: Text, text: Text): Optional[Own] =
+    try own(path, text) catch case _: Exception => Unset
+
+  // A document which says its options is of the configuration they are, which no other
+  // document is of: two scripts may each define what the other does. It has no sources but
+  // itself, which is typed as the editor has it.
+  private def settle(session: Text, path: Text, said: Own): Unit = said.options.let: options =>
+    val module: Text = path.s.substring(path.s.lastIndexOf('/') + 1).nn.tt
+    val separator: Text = java.io.File.pathSeparator.nn.tt
+
+    val stamp: Text =
+      val all: Text = t"$path\n${options.join(t"\n")}\n${said.classpath.join(separator)}"
+      t"own ${Inquiry.digest(all)}"
+
+    configured
+      ( Counsel.Configured
+          ( session, path, t"", module, t"", t"scala", release, options, said.classpath, Nil,
+            Unset, true, stamp ) )
+
+  // The edits of a change, made to a document in its workspace; false if they are not of the
+  // text held. Those of a document with a veil which are all beyond it are made as they are,
+  // and so are those of one with none which cannot have given it one. Otherwise what the
+  // editor has is made again, of the veiled beginning and what the workspace holds, the
+  // edits are made to that, and the workspace is given the one edit which makes its text the
+  // new one, veiled as that now says.
+  private def revise
+    ( workspace: Workspace, session: Text, path: Text, version: Int, edits: List[Edit] )
+  :   Boolean =
+
+    val document: Text = name(session, path)
+    val self: Optional[Self] = Optional(selves.get(document))
+    val before: Optional[Text] = workspace.revision(document).let(_.text)
+
+    val apart: Boolean =
+      self.lay(!before.lay(false)(_.starts(t"#!")) && edits.all(_.start >= 2)): self =>
+        edits.all(_.start > self.header.length)
+
+    if apart then workspace.change(document, version, edits) else
+      before.lay(false): held =>
+        val whole: Text =
+          self.lay(held): self => (self.header.s + held.s.substring(self.header.length).nn).tt
+
+        Revision(whole, version - 1).revise(edits, version).lay(false): revision =>
+          val said: Optional[Own] = says(path, revision.text)
+          val shown: Text = Counsellor.veiled(revision.text, veil(document, revision.text, said))
+          val edit: Edit = Counsellor.difference(held, shown)
+          val fits: Boolean = workspace.change(document, version, List(edit))
+          if fits then said.let(settle(session, path, _))
+          fits
 
   // ── what it is told ──────────────────────────────────────────────────────────────────────
 
   override def opened(session: Text, path: Text, kind: Text, version: Int, text: Text): Unit =
     if kind == Counsellor.scala then ensure().let: workspace =>
       val document: Text = name(session, path)
+      val said: Optional[Own] = says(path, text)
 
       // A document which is opened again, as one is whose text had parted from the editor's,
       // is of the workspace it was of, if that is still there: which is not to be shut for
@@ -307,8 +431,13 @@ extends LspService(t"fever", release):
           Optional(places.get(document)).let: key => if homes.containsKey(key) then key else Unset
 
         val subject: Held = Held(session, path, false, false, place)
+        val shown: Text = Counsellor.veiled(text, veil(document, text, said))
         held.put(document, subject)
-        home(subject).or(workspace).open(document, text, version, path, session)
+
+        home(subject).or(workspace).open
+          ( document, shown, version, Counsellor.source(path), session )
+
+      said.let(settle(session, path, _))
 
   // A document's configuration: it is of that configuration's workspace from now on, with
   // the text it has. One which is not ready is parsed with its options, and typed when it is
@@ -330,7 +459,8 @@ extends LspService(t"fever", release):
             places.put(document, key)
 
             after.open
-              ( document, revision.text, revision.version, subject.path, subject.session )
+              ( document, revision.text, revision.version, Counsellor.source(subject.path),
+                subject.session )
 
             vacate(subject.home)
 
@@ -346,7 +476,8 @@ extends LspService(t"fever", release):
       home(subject).let: workspace =>
         val made: List[Edit] = edits.map: edit => Edit(edit.start, edit.end, edit.text)
 
-        if !workspace.change(document, version, made) then
+        if !revise(workspace, session, path, version, made) then
+          selves.remove(document)
           held.remove(document)
           workspace.close(document)
 
@@ -364,6 +495,8 @@ extends LspService(t"fever", release):
   override def closed(session: Text, path: Text): Unit =
     val document: Text = name(session, path)
     places.remove(document)
+
+    selves.remove(document)
 
     Optional(held.remove(document)).let: subject =>
       home(subject).let(_.close(document))

@@ -84,6 +84,12 @@ object EditorTests extends Suite(m"Fever language server tests") uses soundness.
   private val wrong: Text =
     t"package example\n\nobject Typed:\n  def number: Int = \"no\"\n  val twice = number + number\n"
 
+  // A script, which says in its header what it is compiled with.
+  // Lines:                     0                     1               2   3
+  private val scripted: Text =
+    t"#!/usr/bin/env fever\nlanguage scala\n##\ndef number: Int = \"no\"\n" +
+      t"val twice = number + number\n"
+
   private def eventually(condition: => Boolean): Boolean =
     var waits: Int = 0
 
@@ -112,7 +118,21 @@ object EditorTests extends Suite(m"Fever language server tests") uses soundness.
       offered:  Boolean,
       mended:   Optional[(Optional[Int], Int)],
       later:    Optional[Optional[Lsp.Range]],
+      script:   Owned,
       left:     (Int, Int) )
+
+  // What an editor was seen to be told of a script: its outline; the line of its first token;
+  // the typer's faults, and the hover of a name, before a flag was written in its header and
+  // after.
+  private case class Owned
+    ( outline: List[Text],
+      first:   Int,
+      veils:   Int,
+      faults:  Optional[List[Lsp.Range]],
+      hover:   Optional[Optional[Lsp.Range]],
+      defined: List[(Boolean, Lsp.Range)],
+      lowered: Optional[List[Lsp.Range]],
+      lower:   Optional[Optional[Lsp.Range]] )
 
   def run(): Unit =
     suite(m"An editor, the front and Fever"):
@@ -139,7 +159,12 @@ object EditorTests extends Suite(m"Fever language server tests") uses soundness.
         val counsels: Counselway = Counselway(hub, front.hearing)
         front.attach(counsels)
 
-        val service: Counsellor = Counsellor(t"1.2.3", List(t"fever", t"daemon"), options)
+        val service: Counsellor =
+          Counsellor(t"1.2.3", List(t"fever", t"daemon"), options, own = Script.own)
+
+        val scriptFile: java.nio.file.Path = scratch.resolve("number").nn
+        java.nio.file.Files.writeString(scriptFile, scripted.s)
+        val script: Text = scriptFile.toUri.nn.toString.tt
         val (near, far) = Liaison.pair()
         val conversing = async(service.converse(near))
         async(counsels.attend(far))
@@ -214,13 +239,55 @@ object EditorTests extends Suite(m"Fever language server tests") uses soundness.
             connection.hover(uri, Lsp.Position(4, 15)).let(_.range)
 
           connection.close(uri)
+
+          // A script says what it is compiled with, so nobody says it for it. The typer's
+          // faults of a version are awaited, since what is shown of the one before may come
+          // again as each level's slice does.
+          def amiss(version: Int): Optional[List[Lsp.Range]] =
+            var found: Optional[List[Lsp.Range]] = Unset
+            var tries: Int = 0
+
+            while found.absent && tries < 3 do
+              shown.report(false).let: (reported, reports) =>
+                if reported == version then found = reports.map(_.range)
+
+              tries += 1
+
+            found
+
+          connection.open(script, t"scala", scripted)
+          val titles: List[Text] = names(connection.symbols(script))
+          val first: Int = connection.semanticTokens(script).data.stdlib.headOption.getOrElse(-1)
+          val veils: Int = service.veils
+          val faulty: Optional[List[Lsp.Range]] = amiss(1)
+
+          val named: Optional[Optional[Lsp.Range]] =
+            connection.hover(script, Lsp.Position(4, 13)).let(_.range)
+
+          val found: List[(Boolean, Lsp.Range)] =
+            connection.definition(script, Lsp.Position(4, 13)).map: site =>
+              (site.uri == script, site.range)
+
+          // A flag is written in its header: it is of another configuration, and every line
+          // of its source is one lower.
+          val flag: Lsp.TextDocumentContentChangeEvent =
+            Lsp.TextDocumentContentChangeEvent(range(1, 14, 14), t"\n  flag -deprecation")
+
+          connection.edit(script, 2, List(flag))
+          val lowered: Optional[List[Lsp.Range]] = amiss(2)
+
+          val lower: Optional[Optional[Lsp.Range]] =
+            connection.hover(script, Lsp.Position(5, 13)).let(_.range)
+
+          connection.close(script)
+          val owned: Owned = Owned(titles, first, veils, faulty, named, found, lowered, lower)
           connection.shutdown()
           connection.exit()
           safely(attending.await(5.0*Second))
 
           Seen
             ( able, outline, folds, toned, faults, hover, defined, hints, offered, mended, later,
-              (front.attended, service.open) )
+              owned, (front.attended, service.open) )
 
         service.stop()
         near.close()
@@ -269,6 +336,21 @@ object EditorTests extends Suite(m"Fever language server tests") uses soundness.
         (seen.mended, seen.later)
 
       . assert(_ == ((2, 0), range(4, 14, 20)))
+
+      test(m"a script's header is veiled: its outline and its tokens are of its source alone"):
+        (seen.script.outline, seen.script.first, seen.script.veils)
+
+      . assert(_ == (List(t"number", t"twice"), 3, 1))
+
+      test(m"a script is typed with what its header says, which nobody else need say"):
+        (seen.script.faults, seen.script.hover, seen.script.defined)
+
+      . assert(_ == (List(range(3, 18, 22)), range(4, 12, 18), List((true, range(3, 4, 10)))))
+
+      test(m"a script whose header is changed is typed again, with what it then says"):
+        (seen.script.lowered, seen.script.lower)
+
+      . assert(_ == (List(range(4, 18, 22)), range(5, 12, 18)))
 
       test(m"an editor which leaves closes its documents to Fever"):
         seen.left

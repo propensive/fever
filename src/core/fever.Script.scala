@@ -88,6 +88,34 @@ object Script:
   given flag: Tactic[Tel.Error] => (Boolean is Tel.Decodable) =
     Tel.Decodable(() => Morphology.Bool, Tel.Nature.Flag): tel => !tel.keyword.nil
 
+  // Where a script's header ends, if the text is a script's: it begins with `#!`, and has the
+  // `##` line, whose end this is. What is before it is not Scala.
+  def veil(text: Text): Optional[Int] =
+    val string: String = text.s
+
+    def seek(start: Int): Optional[Int] =
+      if start >= string.length then Unset else
+        val found: Int = string.indexOf('\n', start)
+        val end: Int = if found < 0 then string.length else found
+
+        if string.substring(start, end).nn.stripTrailing.nn == "##" then start + 2
+        else if found < 0 then Unset
+        else seek(found + 1)
+
+    if string.startsWith("#!") then seek(0) else Unset
+
+  // What a script says of itself to the language server (the master design, §3.6): how much
+  // of it is its header, and what the header says it is compiled with, if it can be read. A
+  // header which cannot be, as one is while it is being written, still veils what it is of.
+  def own(path: Text, text: Text): Optional[Counsellor.Own] = veil(text).let: veil =>
+    val directory: Text =
+      val last: Int = path.s.lastIndexOf('/')
+      if last <= 0 then t"/" else path.s.substring(0, last).nn.tt
+
+    safely(parse(text)).lay(Counsellor.Own(veil, Unset, Nil)): parsed =>
+      val entries: List[Text] = Compile.entries(directory, parsed.header)
+      Counsellor.Own(veil, Compile.options(parsed.header), Compile.paths(entries))
+
   // A parsed script: its header, and the source body. The body keeps the file's line numbering:
   // the header's lines are replaced by blank ones, so that every position the compiler reports
   // is already a position in the script, with no remapping.

@@ -55,7 +55,8 @@ import threads.platformThreads
 // when the others are. Now and then an editor closes its documents and opens them again. At
 // the end every document is closed. `FEVER_SOAK_EDITORS` is how many editors there are, three
 // if it is not given; `FEVER_SOAK_OPEN` how many of the sources each has open, two; and
-// `FEVER_SOAK_LIVE` how many workspaces may have a driver, two.
+// `FEVER_SOAK_LIVE` how many workspaces may have a driver, two. `FEVER_SOAK_ALLOWANCE` is an
+// allowance for the heap, in megabytes, which is otherwise half of what the JVM may have.
 //
 // It says what the heap holds after a collection as it goes, how many drivers have been made
 // and how many the collector has taken back, and how many threads there are. Its status is
@@ -83,6 +84,7 @@ object serviceSoak uses soundness.threads:
       val editors: Int = setting("FEVER_SOAK_EDITORS", 3)
       val open: Int = setting("FEVER_SOAK_OPEN", 2)
       val live: Int = setting("FEVER_SOAK_LIVE", 2)
+      val allowance: Int = setting("FEVER_SOAK_ALLOWANCE", 0)
       val sources: List[Text] = List.from(stated.drop(3).map(_.tt))
       val shown: List[Text] = List.from(sources.stdlib.take(open))
       val classpath: Text = Soaking.read(stated(1)).trim.nn.tt
@@ -109,7 +111,11 @@ object serviceSoak uses soundness.threads:
       val born: Long = Typing.made
       val taken: Long = Typing.reclaimed
 
-      val means: Counsellor.Means = Counsellor.Means(live = live)
+      // With an allowance, the heap is held against it every two seconds, and a driver is
+      // worth making again after eight runs.
+      val means: Counsellor.Means =
+        if allowance <= 0 then Counsellor.Means(live = live) else
+          Counsellor.Means(live = live, allowance = allowance*megabyte, settle = 2000L, wear = 8L)
 
       val service: Counsellor =
         Counsellor(t"soak", List(t"fever", t"daemon"), standing, linger = 2000L, means = means)
@@ -248,7 +254,8 @@ object serviceSoak uses soundness.threads:
               s"round ${number + 1}: ${took} ms; heap ${held} MB; " +
                 s"${Typing.made - born} drivers made, ${Typing.reclaimed - taken} taken back, " +
                 s"${service.drivers} awake, ${service.parked} parkings, " +
-                s"${service.strained} strained; ${threads.getThreadCount} threads" +
+                s"${service.recycled} made again, ${service.strained} strained; " +
+                s"${threads.getThreadCount} threads" +
                 (if !reached then "; NOT TYPED" else "") +
                 (if !answered then "; NOT ANSWERED" else "") +
                 (if reason.s.isEmpty then "" else s"; refused (${reason.s})")

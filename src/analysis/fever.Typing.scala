@@ -646,7 +646,9 @@ extends TypeLoop.Typist:
         session.set(fresh)
         fresh
 
-  // The driver is let go, and the next run makes another.
+  // The driver is let go, and the next run makes another. **On the typer's thread alone**: a
+  // session which has been shut answers nothing that is asked of it afterwards, not even
+  // with a failure, so whoever asks waits for good; and it is the typer's thread which asks.
   private def drop(): Unit =
     generation.incrementAndGet()
     Optional(session.getAndSet(null)).let(_.shut())
@@ -667,10 +669,15 @@ extends TypeLoop.Typist:
     results.clear()
 
   // The driver's run is stuck, and so is the thread which asked for it: it is let go from
-  // another, and whatever that run comes to is not kept.
-  def forsake(): Unit = drop()
+  // another, and whatever that run comes to is not kept. It is not shut from here: the
+  // thread which is in the run shuts it when the run is back (`attempt`), and if it never
+  // is, shutting it would end nothing.
+  def forsake(): Unit =
+    generation.incrementAndGet()
+    session.set(null)
 
-  def shut(): Unit = drop()
+  // The driver is let go for good: on the typer's thread, as it ends; or with none.
+  override def shut(): Unit = drop()
 
   // ── a run ────────────────────────────────────────────────────────────────────────────────
 
@@ -814,10 +821,24 @@ extends TypeLoop.Typist:
 
         brief.or(replaced.or(tree))
 
-    done.incrementAndGet()
-    val began: Long = java.lang.System.nanoTime
-    val outcome: Outcome = driver.typecheck(file.s, draft.text.s, replace)
-    val took: Long = java.lang.System.nanoTime - began
+    // A driver which was let go while a run of it was stuck (`forsake`) is asked nothing
+    // more, by the thread whose run that was, once the run is back: it is shut here, by
+    // that thread, and nothing is made of the run.
+    if !Universal.eq(session.get, driver) then (Outcome.Cancelled, note) else
+      done.incrementAndGet()
+      val began: Long = java.lang.System.nanoTime
+      val outcome: Outcome = driver.typecheck(file.s, draft.text.s, replace)
+      val took: Long = java.lang.System.nanoTime - began
+
+      if Universal.eq(session.get, driver) then conclude(driver, file, draft, note, outcome, took)
+      else
+        driver.shut()
+        (Outcome.Cancelled, note)
+
+  // What a run which is back is made of.
+  private def conclude
+    ( driver: Interactive, file: Text, draft: Draft, note: Note, outcome: Outcome, took: Long )
+  :   (Outcome, Note) =
 
     // What the run is taken to have left (`Typing.budget`): the trees it made, which are
     // counted if it finished. One which did not has made some part of what the source's

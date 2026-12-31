@@ -586,8 +586,10 @@ final class Workspace private
   // waiting is told that it will not be answered.
   def shut(): Unit =
     loop.close()
-    Optional(typer.get).let(_.close())
-    typing.let(_.shut())
+
+    // The typer's thread lets its driver go as it ends, since it may be asking it something
+    // now: there is always one, where there is a typer.
+    Optional(typer.get).lay(typing.let(_.shut()).unit)(_.close())
     files.clear()
     groups.clear()
     val waiting: java.util.ArrayList[Text] = java.util.ArrayList(pending.keySet)

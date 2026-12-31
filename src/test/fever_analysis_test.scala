@@ -1935,6 +1935,9 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
           def cancel(): Unit = stopped.release()
           def renew(): Unit = events.put(t"renew")
 
+          override def shut(): Unit =
+            events.put(t"shut on ${Thread.currentThread.nn.getName.nn.tt}")
+
         val listener: TypeLoop.Listener = new TypeLoop.Listener:
           def reached(path: Text, version: Int, current: Boolean): Unit =
             events.put(t"reached $version $current")
@@ -1983,6 +1986,36 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
         events
 
       . assert(_ == List(t"run 1 on typer", t"reached 1 true"))
+
+      test(m"the driver is let go by the typer's thread, as it ends, and by no other"):
+        val rig = Rig()
+        rig.open(t"object One\n", 1)
+        val events = List(rig.next(), rig.next())
+        rig.close()
+        (events.stdlib.length, rig.next())
+
+      . assert(_ == (2, t"shut on typer"))
+
+      test(m"a thread whose run was stuck leaves the driver be when the run is back"):
+        val rig = Rig()
+        rig.open(t"object One // stuck\n", 1)
+        val first = rig.next()
+        rig.change(t"object Two\n", 2)
+        val stuck = rig.next()
+        rig.loop.retire()
+        rig.close()
+        var waits: Int = 0
+
+        while rig.loop.alive && waits < 200 do
+          Thread.sleep(25L)
+          waits += 1
+
+        val said: Optional[Text] =
+          Optional(rig.events.poll(200L, java.util.concurrent.TimeUnit.MILLISECONDS))
+
+        (first, stuck, rig.loop.alive, said)
+
+      . assert(_ == (t"run 1 on typer", t"stuck", false, Unset))
 
       test(m"a request is answered from a run of the newest text"):
         val rig = Rig()
@@ -2540,6 +2573,49 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
         (broken, drivers, runs >= 3L, said)
 
       . assert(_ == (List(t"nothing typed"), 2L, true, Nil))
+
+    suite(m"A workspace shut while it types"):
+      // A driver which has been shut answers nothing that is asked of it afterwards, and
+      // the typer's thread asks it things when a run is back: so a workspace shut from
+      // another thread, at whatever moment of a run, is to leave no thread waiting on one.
+      test(m"a workspace which is shut at any moment of a run leaves no thread of its typer"):
+        val ms: Long = 1000000L
+        val quick: Agenda.Pace = Agenda.Pace(1*ms, 1*ms, 60000*ms, 3000*ms)
+
+        val text: Text =
+          t"package shut\n\nobject S:\n  def one: Int = 1\n  def two: Int = one + 1\n"
+
+        object silent extends Workspace.Outlet:
+          def reached(document: Text, version: Int, count: Int, findings: Data): Unit = ()
+          def answered(request: Text, version: Int, payload: Data): Unit = ()
+          def failed(request: Text, reason: Text, detail: Text): Unit = ()
+
+        (0 until 24).foreach: index =>
+          val workspace: Workspace =
+            Workspace(t"shutting ${index.toString.tt}", options, 8, silent, Nil, quick)
+            . or(panic(m"the compiler refused the options"))
+
+          workspace.open(t"/example/shutting/S.scala", text, 1)
+          Thread.sleep(index*25L)
+          workspace.shut()
+
+        def left: Int =
+          var count: Int = 0
+
+          Thread.getAllStackTraces.nn.keySet.nn.forEach: thread =>
+            if thread.nn.getName.nn.contains("shutting") && thread.nn.isAlive then count += 1
+
+          count
+
+        var waits: Int = 0
+
+        while left > 0 && waits < 100 do
+          Thread.sleep(100L)
+          waits += 1
+
+        left
+
+      . assert(_ == 0)
 
     suite(m"What the typer's compiler is given"):
       test(m"it is not to look for an import to suggest"):

@@ -71,6 +71,10 @@ object TypeLoop:
     // `true` if the driver is to be made again instead.
     def reread(file: Text): Boolean = false
 
+    // The driver is let go for good. It is the typer's thread which does it, as it ends:
+    // what it was asking the driver would otherwise never be answered.
+    def shut(): Unit = ()
+
     // Whether the driver has typed as much as one driver is to: every run leaves something
     // behind in it, and another is then made in its place. And whether it has typed so much
     // more than that as not to be kept for another run.
@@ -220,6 +224,9 @@ final class TypeLoop
 
         case _ =>
           open = false
+
+    // A thread whose run was stuck is not the driver's any longer, and leaves it be.
+    if retired() == 0 then try typist.shut() catch case error: Throwable if lasting(error) => ()
 
   // Whether the calling thread is the typer's, and whether that thread has yet to end.
   def current: Boolean = Universal.eq(Thread.currentThread.nn, thread)

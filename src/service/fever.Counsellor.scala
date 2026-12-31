@@ -445,14 +445,15 @@ extends LspService(t"fever", release):
       if means.heap(true) > means.allowance then relieve(left, now)
 
   // The heap is over its allowance, and one thing is done about it, the next being left to
-  // the next time it is found so (doc/lsp.md §14.2). The driver which has made most runs is
-  // made again, if it has made enough for that to give anything back: what its runs have
+  // the next time it is found so (doc/lsp.md §14.2). The driver whose runs have made most
+  // is made again, if it has made enough runs for that to give anything back: what they have
   // left goes with it, and its documents are typed again in the background. Otherwise the
   // workspace used least recently gives its driver up. The one used most recently keeps its
   // own whatever the heap is: there is then nothing left to give, which is counted and
   // said, no more often than every ten minutes, since it is a fault to be found.
   private def relieve(left: scala.List[Workspace], now: Long): Unit =
-    val worn: scala.List[Workspace] = left.filter(_.runs >= means.wear.max(1L)).sortBy(-_.runs)
+    val worn: scala.List[Workspace] =
+      left.filter(_.runs >= means.wear.max(1L)).sortBy(-_.weight)
 
     if !worn.isEmpty then
       worn.head.recycle()

@@ -151,6 +151,13 @@ object serviceSoak uses soundness.threads:
 
         (0 until editors).map(runs(_)).sum
 
+      // How many trees the runs of the drivers there are have made.
+      def weight(): Long =
+        def trees(editor: Int): Long =
+          service.configuration(t"soak-${editor.toString.tt}").lay(0L)(_.weight)
+
+        (0 until editors).map(trees(_)).sum
+
       val heard: juc.LinkedBlockingQueue[Liaison.Parcel] = juc.LinkedBlockingQueue()
       var unanswered: Int = 0
       var refused: Int = 0
@@ -321,6 +328,7 @@ object serviceSoak uses soundness.threads:
                 s"${service.drivers} awake, ${service.parked} parkings, " +
                 s"${service.recycled} made again, ${service.strained} strained; " +
                 s"${brief()} brief runs; " +
+                s"${weight()} trees; " +
                 s"${threads.getThreadCount} threads" +
                 (if !reached then "; NOT TYPED" else "") +
                 (if !answered then "; NOT ANSWERED" else "") +
@@ -388,7 +396,7 @@ object serviceSoak uses soundness.threads:
 
         // The heap may hold half as much again as it did once every workspace had been used,
         // and what one driver may gain (`Typing.budget`, as `typerSoak` reckons it).
-        val allowance: Long = baseline/2 + Typing.budget*48L/megabyte
+        val allowance: Long = baseline/2 + Typing.budget*Typing.residue*2L/megabyte
         val grown: Boolean = highest > baseline + allowance
         val threaded: Boolean = !left.isEmpty
         if grown then out.println(s"the heap grew by more than ${allowance} MB")

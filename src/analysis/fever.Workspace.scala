@@ -560,6 +560,7 @@ final class Workspace private
   def drivers: Long = typing.lay(0L)(_.drivers)
   def runs: Long = typing.lay(0L)(_.runs)
   def brief: Long = typing.lay(0L)(_.brief)
+  def weight: Long = typing.lay(0L)(_.weight)
   def begun: Long = agenda.lay(0L)(_.runs)
   def abandoned: Long = agenda.lay(0L)(_.abandoned)
 

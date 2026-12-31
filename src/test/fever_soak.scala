@@ -868,9 +868,9 @@ def typerSoak(arguments: String*): Unit =
 
     out.println(s"the heap held $before MB before, $highest MB at most, and $after MB after")
 
-    // A driver gains some twenty bytes for each character it types, until it has typed its
-    // budget and is let go: the heap may hold that much more than it began with, and as much
-    // again, and no more however long the soak.
-    val allowance: Long = Typing.budget*48L/(1024L*1024L)
+    // A driver gains some 250 bytes for each tree its runs make, until they have made its
+    // budget and it is let go: the heap may hold that much more than it began with, and as
+    // much again, and no more however long the soak.
+    val allowance: Long = Typing.budget*Typing.residue*2L/(1024L*1024L)
     val grown: Boolean = budget == Typing.budget && highest > before + allowance
     if wrong > 0 || grown then java.lang.System.exit(1)

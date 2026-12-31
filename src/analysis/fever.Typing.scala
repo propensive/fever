@@ -168,12 +168,17 @@ object Typing:
   // A driver is made again when it has made this many runs: it has some 130,000 (fact 13).
   private val runs: Long = 100000L
 
-  // And when it has typed this many characters. Each run of a source leaves what the run
+  // And when its runs have made this many trees. Each run of a source leaves what the run
   // before it made of that source where the compiler can still reach it — the symbols, and
   // with them their trees, which whatever was typed against them still refers to, and which
   // refer in their turn to what was there when they were typed — and nothing in the compiler
-  // lets go of it: some twenty bytes for each character typed, in the soak (doc/lsp.md §14).
-  val budget: Long = 16L*1024*1024
+  // lets go of it. What is left is some 180 to 360 bytes for each tree of the run's typed
+  // tree, much the same of a source full of givens and macros as of a plain one, where by
+  // the character one leaves six times what the other does (doc/lsp.md §15). So a driver is
+  // let go when what its runs have left is some eighth of what the JVM may have: four
+  // drivers' leavings are then the service's allowance (`Counsellor.Means`).
+  val residue: Long = 256L
+  val budget: Long = (java.lang.Runtime.getRuntime.nn.maxMemory/8L/residue).max(500000L)
 
   // The compiler keeps, in the base of a context, the header of every source a position has
   // been asked of, and so the source, until a run begins there (`Parsing`): and no run does
@@ -475,6 +480,17 @@ object Typing:
 
         if same then scala.List(Spared(now(0), now(1), before(0))) else scala.Nil
 
+  // How many trees a source's typed tree is of: what a run of it is taken to leave.
+  private def weigh(driver: Interactive, file: Text): Long =
+    try
+      driver.ask: session =>
+        given Contexts.Context = session.context
+        val count: juca.AtomicLong = juca.AtomicLong()
+        import tpd.foreachSubTree
+        Optional(session.tree(file.s)).let(_.foreachSubTree { tree => count.incrementAndGet() })
+        count.get
+    catch case NonFatal(error) => 0L
+
   private def span(mask: Masks.Mask): Spans.Span =
     Spans.Span(mask.extent.start, mask.extent.end)
 
@@ -526,6 +542,10 @@ extends TypeLoop.Typist:
   private val made: juca.AtomicLong = juca.AtomicLong()
   private val done: juca.AtomicLong = juca.AtomicLong()
   private val spent: juca.AtomicLong = juca.AtomicLong()
+
+  // What the last whole run of each source made, in trees, and how long it took: a run
+  // which is stopped is taken to have made as much of that as it had the time for.
+  private val wholes: HashMap[Text, (Long, Long)] = HashMap()
   private val results: juc.ConcurrentHashMap[Text, Typed] = juc.ConcurrentHashMap()
 
   // The sources of the module which are files, as they are known to be now.
@@ -566,6 +586,7 @@ extends TypeLoop.Typist:
   def drivers: Long = made.get
   def runs: Long = done.get
   def brief: Long = briefs.get
+  def weight: Long = spent.get
   def live: Boolean = session.get != null
   override def worn: Boolean = spent.get >= budget
 
@@ -781,8 +802,23 @@ extends TypeLoop.Typist:
         brief.or(replaced.or(tree))
 
     done.incrementAndGet()
-    spent.addAndGet(draft.text.length.toLong)
+    val began: Long = java.lang.System.nanoTime
     val outcome: Outcome = driver.typecheck(file.s, draft.text.s, replace)
+    val took: Long = java.lang.System.nanoTime - began
+
+    // What the run is taken to have left (`Typing.budget`): the trees it made, which are
+    // counted if it finished. One which did not has made some part of what the source's
+    // last whole run did, or of a tree for every three characters, which is what sources
+    // come to.
+    outcome match
+      case Outcome.Finished(_) =>
+        val weight: Long = Typing.weigh(driver, file)
+        if note.spared.isEmpty then wholes(file) = (weight, took.max(1L))
+        spent.addAndGet(weight)
+
+      case _ =>
+        val (weight, whole) = wholes.getOrElse(file, (draft.text.length.toLong/3L, 0L))
+        spent.addAndGet(if whole <= 0L || took >= whole then weight else weight*took/whole)
 
     outcome match
       // A run whose tree was never offered for replacement was of a text the parser had an

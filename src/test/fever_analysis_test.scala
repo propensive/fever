@@ -2555,7 +2555,7 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
       // A workspace of one document, and what is said of it: for each version the typer
       // reaches, where each thing it said begins and what that begins with; and for each
       // request, what was answered.
-      class Desk(name: Text, first: Text = text):
+      class Desk(name: Text, first: Text = text, budget: Long = Typing.budget):
         val path: Text = t"/example/spared/$name.scala"
 
         val slices: java.util.concurrent.LinkedBlockingQueue[(Int, List[(Int, Text)])] =
@@ -2584,7 +2584,7 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
             slices.put((version, said))
 
         val workspace: Workspace =
-          Workspace(t"spared $name", options, 8, outlet, Nil, pace)
+          Workspace(t"spared $name", options, 8, outlet, Nil, pace, budget)
           . or(panic(m"the compiler refused the options"))
 
         def now: Text = held.get.nn
@@ -2721,6 +2721,19 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
         (said, other.workspace.begun - before)
 
       . assert(_ == (t"val inner: Int", 1L))
+
+      test(m"a driver whose runs have made as many trees as it may is made again"):
+        val worn: Desk = Desk(t"W", between, 10L)
+        val first = worn.typed(1)
+        worn.edit(2, t"def one: Int = 1", t"def one: Int = 111")
+        val second = worn.typed(2)
+        val wanted: List[(Int, Text)] = List((worn.place(t"\"two\""), t"Found"))
+        val drivers: Long = worn.workspace.drivers
+        val weight: Long = worn.workspace.weight
+        worn.workspace.shut()
+        (first.stdlib.length, second == wanted, drivers >= 2L, weight > 0L && weight < 400L)
+
+      . assert(_ == (1, true, true, true))
 
     suite(m"The tokens"):
       val ms: Long = 1000000L

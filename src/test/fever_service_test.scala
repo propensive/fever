@@ -1173,3 +1173,47 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
         recycled
 
       . assert(_ == (1L, true, true, true, 0L, 0L, t"h2 def number: Int"))
+
+      // Two modules, each with a driver which has made a run, and a heap which is said once
+      // to be over its allowance by far more than either's runs have left: both are made
+      // again at that one finding, and neither is given up.
+      val relieved: (Boolean, Boolean, Long, Text) =
+        supervise:
+          val over: juc.atomic.AtomicBoolean = juc.atomic.AtomicBoolean(false)
+
+          def held(settled: Boolean): Long =
+            if !over.get then 0L else
+              if settled then over.set(false)
+              1000000000L
+
+          val means: Counsellor.Means =
+            Counsellor.Means(allowance = 100L, settle = 0L, wear = 1L, heap = held(_))
+
+          val service: Counsellor =
+            Counsellor(t"1.2.3", List(t"fever", t"daemon"), options, linger = 200L, means = means)
+
+          val (near, far) = Liaison.pair()
+          val front: Front = Front(far)
+          val conversing = async(service.converse(near))
+          front.message()
+          front.say(Counsel.Opened(t"otter", file, t"scala", 1, Unset), Counsels.payload(sound))
+          front.say(module(file, t"example/core", t"stamp-1"))
+          heard(front, 1)
+          front.say(Counsel.Opened(t"otter", other, t"scala", 1, Unset), Counsels.payload(second))
+          front.say(module(other, t"other/core", t"stamp-2"))
+          hover(front, t"h1", file, sound, t"number")
+          hover(front, t"h2", other, second, t"size")
+          val one: Optional[Workspace] = service.configuration(t"stamp-1")
+          val two: Optional[Workspace] = service.configuration(t"stamp-2")
+          val typed: Boolean = eventually(one.lay(0L)(_.runs) >= 1L && two.lay(0L)(_.runs) >= 1L)
+          over.set(true)
+          val counted: Boolean = eventually(service.recycled == 2L)
+          val sized: Text = hover(front, t"h3", other, second, t"size")
+          front.close()
+          conversing.await()
+          (typed, counted, service.parked, sized)
+
+      test(m"far over its allowance, as many drivers are made again as give the excess back"):
+        relieved
+
+      . assert(_ == (true, true, 0L, t"h3 def size: Int"))

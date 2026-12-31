@@ -457,23 +457,31 @@ extends LspService(t"fever", release):
 
     if !left.isEmpty && due && means.heap(false) > means.allowance then
       settled.set(now)
+      val held: Long = means.heap(true)
+      if held > means.allowance then relieve(left, now, held - means.allowance)
 
-      if means.heap(true) > means.allowance then relieve(left, now)
-
-  // The heap is over its allowance, and one thing is done about it, the next being left to
-  // the next time it is found so (doc/lsp.md §14.2). The driver whose runs have made most
-  // is made again, if it has made enough runs for that to give anything back: what they have
-  // left goes with it, and its documents are typed again in the background. Otherwise the
-  // workspace used least recently gives its driver up. The one used most recently keeps its
-  // own whatever the heap is: there is then nothing left to give, which is counted and
+  // The heap is over its allowance by `excess`, and something is done about it, what is
+  // left being for the next time it is found so (doc/lsp.md §14.2). The drivers whose runs
+  // have made most are made again, if they have made enough runs for that to give anything
+  // back: as many of them as it takes to give back the excess, as what a run leaves is
+  // reckoned (`Typing.residue`), since the heap is looked at no more often than `settle`
+  // and many drivers can gain more in that time than one gives back. What their runs have
+  // left goes with them, and their documents are typed again in the background. Otherwise
+  // the workspace used least recently gives its driver up. The one used most recently keeps
+  // its own whatever the heap is: there is then nothing left to give, which is counted and
   // said, no more often than every ten minutes, since it is a fault to be found.
-  private def relieve(left: scala.List[Workspace], now: Long): Unit =
+  private def relieve(left: scala.List[Workspace], now: Long, excess: Long): Unit =
     val worn: scala.List[Workspace] =
       left.filter(_.runs >= means.wear.max(1L)).sortBy(-_.weight)
 
     if !worn.isEmpty then
-      worn.head.recycle()
-      recyclings.incrementAndGet().unit
+      var back: Long = 0L
+
+      worn.foreach: workspace =>
+        if back < excess then
+          back += workspace.weight*Typing.residue
+          workspace.recycle()
+          recyclings.incrementAndGet().unit
     else if left.length > 1 then
       park(left.head)
     else

@@ -115,6 +115,12 @@ object Payloads:
 
   def bulk(numbers: Array[Int]): Data = pyrocosm.Counsels.bulk(numbers)
 
+  // The query of what is asked about a name, if that is what the bytes are; and the answers.
+  def spot(payload: Data): Optional[pyrocosm.Spot] = pyrocosm.Counsels.spot(payload)
+  def hover(hover: pyrocosm.Hover): Data = pyrocosm.Counsels.payload(hover)
+  def sites(sites: pyrocosm.Sites): Data = pyrocosm.Counsels.payload(sites)
+  def marks(marks: pyrocosm.Marks): Data = pyrocosm.Counsels.payload(marks)
+
   // A level's slice of diagnostics: everything the compiler said of the text at that level.
   def findings(remarks: List[Remark]): Data =
     pyrocosm.Counsels.payload(pyrocosm.Findings(remarks.map(finding(_))))

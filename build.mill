@@ -177,6 +177,7 @@ object settings:
   // (`pyrocosm-counsel`, named where the module is), of which it has a copy of its own.
   def analysisDeps(soundness: String) = Seq(
     mvn"dev.propensive:anthology-driver:$soundness",         // the interactive session
+    mvn"dev.propensive:gastronomy-core:$soundness",          // digests, as Pyrocosm's are
     mvn"dev.propensive:gossamer-core:$soundness",            // text
     mvn"dev.propensive:harlequin-core:$soundness",           // the tokens, from Fever's trees
     mvn"dev.propensive:parasite-core:$soundness",            // the parser's thread

@@ -286,7 +286,7 @@ extends LspService(t"fever", release):
 
         val subject: Held = Held(session, path, false, false, place)
         held.put(document, subject)
-        home(subject).or(workspace).open(document, text, version, path)
+        home(subject).or(workspace).open(document, text, version, path, session)
 
   // A document's configuration: it is of that configuration's workspace from now on, with
   // the text it has. One which is not ready is parsed with its options, and typed when it is
@@ -306,7 +306,10 @@ extends LspService(t"fever", release):
             before.let(_.close(document))
             held.put(document, subject.copy(clean = false, sound = false, home = key))
             places.put(document, key)
-            after.open(document, revision.text, revision.version, subject.path)
+
+            after.open
+              ( document, revision.text, revision.version, subject.path, subject.session )
+
             vacate(subject.home)
 
   // Edits which are not of the text held mean Fever's copy has parted from the editor's, and

@@ -2500,3 +2500,180 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
         (reached, said(1), render(changed, said(3)).filter(_.s.startsWith("one ")))
 
       . assert(_ == (true, 2, List(t"one val definition", t"one val")))
+
+    suite(m"What is asked about a name"):
+      val ms: Long = 1000000L
+      val pace: Agenda.Pace = Agenda.Pace(10*ms, 100*ms, 60000*ms, 3000*ms)
+      type Said = (Text, Int, Optional[Data])
+
+      val directory: Text = java.nio.file.Files.createTempDirectory("fever-names").nn.toString.tt
+      def file(name: Text): Text = t"$directory/$name.scala"
+
+      val library: Text =
+        t"package p\n\nobject B:\n  def twice(n: Int): Int = n*2\n" +
+          t"  def twice(n: String): String = n + n\n  class Box[T](val item: T)\n"
+
+      val text: Text =
+        t"package p\n\nobject A:\n  val one: Int = 1\n  def other: Int = B.twice(one)\n" +
+          t"  def boxed(count: Int): B.Box[Int] =\n    var total = count\n" +
+          t"    total = total + one\n    B.Box(total)\n  val many: Option[Int] = None\n"
+
+      java.nio.file.Files.writeString(java.nio.file.Path.of(file(t"B").s), library.s)
+
+      object outlet extends Workspace.Outlet:
+        val answers: java.util.concurrent.LinkedBlockingQueue[Said] =
+          java.util.concurrent.LinkedBlockingQueue()
+
+        def reached(document: Text, version: Int, count: Int, findings: Data): Unit = ()
+
+        def answered(request: Text, version: Int, payload: Data): Unit =
+          answers.put((request, version, payload))
+
+        def failed(request: Text, reason: Text, detail: Text): Unit =
+          answers.put((t"$request $reason", 0, Unset))
+
+      val workspace: Workspace =
+        Workspace(t"asker", options, 8, outlet, List(file(t"B")), pace)
+        . or(panic(m"the compiler refused the options"))
+
+      // The offset of the `nth` time a word is written in a text, and a place within it.
+      def place(text: Text, word: Text, nth: Int = 1): Int =
+        var found: Int = -1
+        var count: Int = 0
+
+        while count < nth do
+          found = text.s.indexOf(word.s, found + 1)
+          count += 1
+
+        found + 1
+
+      def ask(id: Text, method: Text, offset: Int, version: Optional[Int] = 1): Said =
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Spot(offset))
+        workspace.ask(id, file(t"A"), method, query, version)
+
+        Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+        . or((t"nothing answered", 0, Unset))
+
+      def hover(id: Text, offset: Int): Optional[pyrocosm.Hover] =
+        ask(id, Workspace.hover, offset)(2).let(pyrocosm.Counsels.hover(_))
+
+      def sites(id: Text, method: Text, offset: Int): Optional[pyrocosm.Sites] =
+        ask(id, method, offset)(2).let(pyrocosm.Counsels.sites(_))
+
+      // A subject as its sort, its role, its address or its name, and whether it says which
+      // declaration it is.
+      def subject(subject: pyrocosm.Subject): Text =
+        val sort: Text = pyrocosm.Counsels.word(subject.sort)
+        val role: Text = pyrocosm.Counsels.word(subject.role)
+        val named: Text = subject.key.or(t"(${subject.name.or(t"?")})")
+        val which: Text = if subject.overload.lay(false)(_.length == 12) then t" #" else t""
+        t"$sort $role $named$which"
+
+      def word(text: Text, start: Optional[Int], end: Optional[Int]): Text =
+        start.lay(t"?"): start =>
+          end.lay(t"?")(text.s.substring(start, _).nn.tt)
+
+      workspace.open(file(t"A"), text, 1, group = t"otter")
+
+      test(m"a method which is used has its address, which declaration it is, and its type"):
+        val said = hover(t"h1", place(text, t"twice")).or(pyrocosm.Hover(Nil))
+
+        ( said.subjects.map(subject(_)), said.signature, said.typed,
+          word(text, said.start, said.end), said.origin )
+
+      . assert: said =>
+          said == (List(t"def use p.B.twice #"), t"def twice(n: Int): Int", t"Int", t"twice", Unset)
+
+      test(m"a value where it is defined"):
+        val said = hover(t"h2", place(text, t"one")).or(pyrocosm.Hover(Nil))
+        (said.subjects.map(subject(_)), said.signature, said.typed)
+
+      . assert(_ == (List(t"val definition p.A.one"), t"val one: Int", t"Int"))
+
+      test(m"what is within a method has no address, and is known by its name"):
+        val said = hover(t"h3", place(text, t"total", 3)).or(pyrocosm.Hover(Nil))
+        (said.subjects.map(subject(_)), said.signature, said.typed)
+
+      . assert(_ == (List(t"var use (total)"), t"var total: Int", t"Int"))
+
+      test(m"a class of the standard library says which archive it is of"):
+        val said = hover(t"h4", place(text, t"Option")).or(pyrocosm.Hover(Nil))
+
+        ( said.subjects.map(subject(_)), said.signature, said.typed,
+          said.origin.present )
+
+      . assert(_ == (List(t"class use scala.Option"), t"class Option[A]", t"", true))
+
+      test(m"a place which is no name is nothing's"):
+        hover(t"h5", place(text, t"= 1") - 1).let(_.subjects)
+
+      . assert(_ == Nil)
+
+      test(m"a name of the same text is defined in it, and its file is not named"):
+        val said = sites(t"d1", Workspace.definition, place(text, t"one", 2))
+
+        said.lay(Nil): said =>
+          said.sites.map: site =>
+            (word(text, site.nameStart, site.nameEnd), site.path, site.version, site.digest)
+
+      . assert(_ == List((t"one", Unset, Unset, Unset)))
+
+      test(m"one of another source is defined there, in the text of its digest"):
+        val said = sites(t"d2", Workspace.definition, place(text, t"twice"))
+
+        said.lay(Nil): said =>
+          said.sites.map: site =>
+            ( word(library, site.nameStart, site.nameEnd), site.path == file(t"B"), site.version,
+              site.digest == Inquiry.digest(library), site.start == site.nameStart )
+
+      . assert(_ == List((t"twice", true, Unset, true, true)))
+
+      test(m"the type of a name is defined where its class is"):
+        val said = sites(t"d3", Workspace.typeDefinition, place(text, t"boxed"))
+
+        said.lay(Nil): said =>
+          said.sites.map: site =>
+            (word(library, site.nameStart, site.nameEnd), site.path == file(t"B"))
+
+      . assert(_ == List((t"Box", true)))
+
+      test(m"what has no source has no site"):
+        sites(t"d4", Workspace.definition, place(text, t"Int")).let: said =>
+          (said.subjects.stdlib.length, said.sites.stdlib.length)
+
+      . assert(_ == (1, 0))
+
+      test(m"every place a name is written is marked: a write where it is given a value"):
+        val said = ask(t"m1", Workspace.highlight, place(text, t"total", 2))
+
+        said(2).let(pyrocosm.Counsels.marks(_)).lay(Nil): marks =>
+          marks.marks.map: mark =>
+            t"${text.s.substring(mark.start, mark.end).nn} ${pyrocosm.Counsels.word(mark.access)}"
+
+      . assert(_ == List(t"total write", t"total write", t"total read", t"total read"))
+
+      test(m"an offset of a version the text no longer is, is not answered"):
+        ask(t"s1", Workspace.hover, 30, 7)(0)
+
+      . assert(_ == t"s1 stale")
+
+      test(m"a source an editor has open is named by the version it has there"):
+        workspace.open(file(t"B"), library, 4, group = t"otter")
+        val said = sites(t"d5", Workspace.definition, place(text, t"twice"))
+        said.lay(Nil)(_.sites.map { site => (site.path == file(t"B"), site.version, site.digest) })
+
+      . assert(_ == List((true, 4, Unset)))
+
+      test(m"and by its digest for another editor, whose versions are its own"):
+        workspace.open(t"other", text, 9, file(t"A"), t"stoat")
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Spot(place(text, t"twice")))
+        workspace.ask(t"d6", t"other", Workspace.definition, query, 9)
+
+        val said: Optional[pyrocosm.Sites] =
+          Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS)).let: said =>
+            said(2).let(pyrocosm.Counsels.sites(_))
+
+        workspace.shut()
+        said.lay(Nil)(_.sites.map { site => (site.version, site.digest.present) })
+
+      . assert(_ == List((Unset, true)))

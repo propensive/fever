@@ -53,7 +53,15 @@ object Workspace:
   val selections: Text = t"textDocument/selectionRange"
   val tokens: Text = t"textDocument/semanticTokens/full"
   val ranged: Text = t"textDocument/semanticTokens/range"
-  val methods: List[Text] = List(symbols, folds, selections, tokens, ranged)
+
+  // The methods a typed text answers, which are asked about a name at an offset of it.
+  val hover: Text = t"textDocument/hover"
+  val definition: Text = t"textDocument/definition"
+  val declaration: Text = t"textDocument/declaration"
+  val typeDefinition: Text = t"textDocument/typeDefinition"
+  val highlight: Text = t"textDocument/documentHighlight"
+  val inquiries: List[Text] = List(hover, definition, declaration, typeDefinition, highlight)
+  val methods: List[Text] = List(symbols, folds, selections, tokens, ranged) + inquiries
 
   // What an editor is told to ask for again (the master design, §4.4).
   val colouring: Text = t"tokens"
@@ -150,6 +158,10 @@ final class Workspace private
   // The file each open document is: its own name, unless it is said to be another.
   private val files: juc.ConcurrentHashMap[Text, Text] = juc.ConcurrentHashMap()
 
+  // The editor each open document is in, if it is said: one editor's versions of a file are
+  // not another's.
+  private val groups: juc.ConcurrentHashMap[Text, Text] = juc.ConcurrentHashMap()
+
   private def now: Long = java.lang.System.nanoTime
 
   // ── the typer level ──────────────────────────────────────────────────────────────────────
@@ -169,6 +181,19 @@ final class Workspace private
         if !sound then found += file.nn
 
       List.from(found)
+
+    // The version of a file's text in the editor which has `document`: that of a document
+    // of the same editor, which is that file and has that text.
+    override def version(document: Text, file: Text, text: Text): Optional[Int] =
+      val group: Optional[Text] = Optional(groups.get(document))
+      val found: juca.AtomicInteger = juca.AtomicInteger(-1)
+
+      files.forEach: (other, name) =>
+        if name == file && Optional(groups.get(other.nn)) == group then
+          documents.revision(other.nn).let: revision =>
+            if revision.text == text then found.set(revision.version)
+
+      if found.get < 0 then Unset else found.get
 
     // A driver learns what each source defines once, when it is made, from the text it is
     // given then: so it is given, of a document whose text does not parse, the last text
@@ -215,12 +240,13 @@ final class Workspace private
     override def unreached(document: Text, version: Int, reason: Text, crashed: Boolean): Unit =
       outlet.untyped(document, version, reason, crashed)
 
-    // The one thing asked of the typer's thread is the typed tier of a document's tokens,
-    // from a run which was made before they were first asked for.
+    // What is asked of the typer's thread: the typed tier of a document's tokens, from a
+    // run which was made before they were first asked for; and what is asked about a name.
     def answer(document: Text, version: Int, request: Text): Unit =
-      if request == Workspace.toning(document) then tone(document, version)
-      else if pending.remove(request) != null
-      then outlet.failed(request, Workspace.unknown, t"")
+      if request == Workspace.toning(document) then tone(document, version) else
+        Optional(pending.get(request)).let: asked =>
+          val made: Made = inquire(document, version, asked)
+          if pending.remove(request) != null then say(request, version, made)
 
     def failed(document: Text, request: Text, reason: Text): Unit =
       if pending.remove(request) != null then outlet.failed(request, Workspace.crashed, reason)
@@ -232,6 +258,31 @@ final class Workspace private
       Optional(typer.get).let(_.retire())
       agenda.let(_.renewed())
       start()
+
+  // What a request about a name is answered with, from the run of its document's newest
+  // text: on the typer's thread. The offset is of one version of the text, which is to be
+  // the one that was typed: nothing is guessed of where it has gone.
+  private def inquire(document: Text, version: Int, asked: Pending): Made =
+    val untyped: Made = Made.Refusal(Workspace.unavailable, t"the text is not typed")
+
+    if asked.version.lay(false)(_ != version)
+    then Made.Refusal(Workspace.stale, t"the typer is at version ${version.toString.tt}")
+    else
+      val unread: Made = Made.Refusal(Workspace.unknown, t"the query is no offset")
+
+      asked.query.let(Payloads.spot(_)).lay(unread): spot =>
+        typing.lay(untyped): typing =>
+          documents.revision(document).lay(untyped): revision =>
+            if revision.version != version
+            then Made.Refusal(Workspace.stale, t"the text is no longer what was typed")
+            else
+              typing.inquire(document, revision, asked.method, spot).lay(untyped): payload =>
+                Made.Answer(payload)
+
+  private def say(request: Text, version: Int, made: Made): Unit = made match
+    case Made.Refusal(reason, detail) => outlet.failed(request, reason, detail)
+    case Made.Answer(payload)         => outlet.answered(request, version, payload)
+    case Made.Bulky(payload, bulk)    => outlet.answered(request, version, payload, bulk)
 
   // The typed tier of a document's tokens is made, of the run there is of this version, if
   // the document still has that text; and the editor told, if it is to ask again. On the
@@ -346,12 +397,7 @@ final class Workspace private
       Optional(pending.get(request)).let: asked =>
         val made: Made = Workspace.this.answer(document, asked, parsed)
 
-        if pending.remove(request) != null then made match
-          case Made.Refusal(reason, detail) => outlet.failed(request, reason, detail)
-          case Made.Answer(payload)         => outlet.answered(request, parsed.version, payload)
-
-          case Made.Bulky(payload, bulk) =>
-            outlet.answered(request, parsed.version, payload, bulk)
+        if pending.remove(request) != null then say(request, parsed.version, made)
 
     def failed(document: Text, request: Text, reason: Text): Unit =
       if pending.remove(request) != null then outlet.failed(request, Workspace.crashed, reason)
@@ -362,9 +408,18 @@ final class Workspace private
   // ── what it is told ──────────────────────────────────────────────────────────────────────
 
   // A document is opened, with its whole text: or, if it was open, given its text again.
-  // `file` is the source it is, for the typer, if that is not what it is called.
-  def open(document: Text, text: Text, version: Int, file: Optional[Text] = Unset): Unit =
+  // `file` is the source it is, for the typer, if that is not what it is called; and `group`
+  // the editor it is in, whose versions of its other documents its answers may name.
+  def open
+    ( document: Text,
+      text:     Text,
+      version:  Int,
+      file:     Optional[Text] = Unset,
+      group:    Optional[Text] = Unset )
+  :   Unit =
+
     files.put(document, file.or(document))
+    group.let(groups.put(document, _))
     documents.open(document, text, version, now)
     agenda.let(_.open(document, version, now))
 
@@ -387,6 +442,7 @@ final class Workspace private
 
     typing.let(_.close(document))
     shown.remove(document)
+    groups.remove(document)
     file.let(disk(_))
 
   // A source of the module has changed on the disk, is new there, or is gone from it. One
@@ -411,13 +467,20 @@ final class Workspace private
     if !Workspace.methods.has(method) then Workspace.unknown else
       pending.put(request, Pending(method, query, version))
 
-      if documents.request(document, request, false) then Unset else
+      // What is asked about a name is the typer's, and is answered from a run of the newest
+      // text, which is made at once if there is none.
+      val taken: Boolean =
+        if !Workspace.inquiries.has(method) then documents.request(document, request, false)
+        else agenda.lay(false)(_.request(document, request, true, now))
+
+      if taken then Unset else
         pending.remove(request)
         Workspace.unavailable
 
   // A request is no longer wanted: nothing more is said of it.
   def withdraw(request: Text): Unit =
     pending.remove(request)
+    agenda.let(_.withdraw(request).unit)
     documents.withdraw(request).unit
 
   // ── its gauges, and its end ──────────────────────────────────────────────────────────────
@@ -451,6 +514,7 @@ final class Workspace private
     Optional(typer.get).let(_.close())
     typing.let(_.shut())
     files.clear()
+    groups.clear()
     val waiting: java.util.ArrayList[Text] = java.util.ArrayList(pending.keySet)
 
     waiting.forEach: request =>

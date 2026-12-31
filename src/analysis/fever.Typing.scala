@@ -106,6 +106,10 @@ object Typing:
     // not typed while that is so.
     def unsound(): List[Text] = Nil
 
+    // The version of the text an editor has of a file, if `text` is that text: for the
+    // editor which has `document`, since another's versions are its own.
+    def version(document: Text, file: Text, text: Text): Optional[Int] = Unset
+
   // What a source shows the others.
   private case class Shape(tops: List[Sources.Top], digest: Text):
     def lacks(that: Shape): Boolean = tops.stdlib.exists(!that.tops.stdlib.contains(_))
@@ -858,6 +862,68 @@ extends TypeLoop.Typist:
         paint(driver, file).lay(false): colours =>
           results.put(document, result.copy(colours = colours, tint = Colours.stamp(colours)))
           true
+
+  // What is asked about the name at an offset of a document (`Inquiry`), from the last run
+  // of it: which is to have been of `revision`, and the last of its source. An offset within
+  // a mask is of nothing, since what was typed there is not what the text has. Nothing, if
+  // there is no such run. Asked on the typer's thread.
+  def inquire(document: Text, revision: Revision, method: Text, spot: pyrocosm.Spot)
+  :   Optional[Data] =
+
+    val file = host.file(document)
+
+    val draft: Optional[Draft] =
+      if marred.contains(file) then Unset else settled.getOrElse(file, Unset)
+
+    draft.let: draft =>
+      val fit: Boolean =
+        draft.text == revision.text &&
+          Optional(results.get(document)).lay(false)(_.version == revision.version)
+
+      val masked: Boolean = draft.masks.stdlib.exists: mask =>
+        mask.extent.start <= spot.offset && spot.offset <= mask.extent.end
+
+      if !fit then Unset else Optional(session.get).let: driver =>
+        // What text the driver has of another source, and so what a place in it is of: a
+        // version of the editor's buffer, if it is that; the digest of the text, if it is
+        // known; and nothing, for a source which is not the module's, and does not change.
+        def basis(path: Text): Optional[Inquiry.Basis] =
+          val other: Text = driver.name(path.s).tt
+
+          val known: Optional[Text] =
+            settled.getOrElse(other, Unset).let(_.text).or(handed.getOrElse(other, Unset)).or:
+              if files.containsKey(other) then read(other) else Unset
+
+          known.lay(Inquiry.Basis()): text =>
+            val version: Optional[Int] = host.version(document, other, text)
+
+            if version.present then Inquiry.Basis(version)
+            else Inquiry.Basis(Unset, Inquiry.digest(text))
+
+        try
+          driver.ask: session =>
+            Optional(session.unit(file.s)).let: unit =>
+              given context: Contexts.Context = session.context.fresh.setCompilationUnit(unit)
+              val here: String = unit.source.file.nn.path
+              val offset: Int = spot.offset
+
+              val tree: tpd.Tree = unit.tpdTree
+
+              method match
+                case Workspace.hover =>
+                  if masked then Payloads.hover(pyrocosm.Hover(Nil))
+                  else Payloads.hover(Inquiry.hover(tree, offset))
+
+                case Workspace.highlight =>
+                  if masked then Payloads.marks(pyrocosm.Marks(Nil))
+                  else Payloads.marks(Inquiry.marks(tree, offset))
+
+                case _ =>
+                  val typal: Boolean = method == Workspace.typeDefinition
+
+                  if masked then Payloads.sites(pyrocosm.Sites(Nil, Nil))
+                  else Payloads.sites(Inquiry.sites(tree, offset, typal, here, basis))
+        catch case NonFatal(error) => Unset
 
   // A document is closed: what was made of it is let go.
   def close(document: Text): Unit = results.remove(document).unit

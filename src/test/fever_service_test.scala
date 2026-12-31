@@ -266,7 +266,7 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
         val stale: Text = outlet.next()(0)
 
         val refused: (Optional[Text], Optional[Text]) =
-          ( workspace.ask(t"5", t"one", t"textDocument/hover", Unset, Unset),
+          ( workspace.ask(t"5", t"one", t"textDocument/completion", Unset, Unset),
             workspace.ask(t"6", t"two", symbols, Unset, Unset) )
 
         workspace.open(t"two", broken, 4)
@@ -367,7 +367,7 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
         val chained: Optional[Liaison.Parcel] = front.next()
         front.say(ask(t"4", selections, version = 7), query)
         val stale: Optional[Counsel] = front.message()
-        front.say(ask(t"5", t"textDocument/hover"))
+        front.say(ask(t"5", t"textDocument/completion"))
         val unknown: Optional[Counsel] = front.message()
 
         // A space within a comment cannot change the tree: the level alone is said again.
@@ -524,6 +524,11 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
                    ( (symbols, t"primary"), (folds, t"primary"), (selections, t"primary"),
                      (t"textDocument/semanticTokens/full", t"primary"),
                      (t"textDocument/semanticTokens/range", t"primary"),
+                     (t"textDocument/hover", t"primary"),
+                     (t"textDocument/definition", t"primary"),
+                     (t"textDocument/declaration", t"primary"),
+                     (t"textDocument/typeDefinition", t"primary"),
+                     (t"textDocument/documentHighlight", t"primary"),
                      (t"textDocument/publishDiagnostics", t"publisher") ) )
 
       test(m"a request before any document is open is refused"):
@@ -707,7 +712,7 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
 
       val seen
       :   ( List[Optional[Counsel]], List[Text], Boolean, List[Text], List[Text], Int, Int,
-            List[Text] ) =
+            List[Text], Text ) =
 
         supervise:
           val service: Counsellor =
@@ -749,6 +754,34 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
           front.say(tokens(t"t2"))
           val tones: List[Text] = List(first, again, toned(front))
 
+          // What is asked about a name is the typer's: it is answered of the version typed.
+          val spot: pyrocosm.Spot = pyrocosm.Spot(wrong.s.indexOf("number") + 2)
+
+          front.say
+            ( Counsel.Ask(t"h1", Workspace.hover, t"otter", file, 2, Unset, 50, Unset),
+              Counsels.payload(spot) )
+
+          var named: Optional[Text] = Unset
+
+          while named.absent do
+            val parcel: Optional[Liaison.Parcel] = front.next()
+
+            parcel.let(_.message) match
+              case Counsel.Answer(id, version, _, _, _) =>
+                val hover: Optional[pyrocosm.Hover] = parcel.let(_.payload).let(Counsels.hover(_))
+                val keys: List[Text] = hover.lay(Nil)(_.subjects.map(_.key.or(t"nothing")))
+                val key: Text = keys.stdlib.mkString(" ").tt
+                named = t"$id ${version.or(-1).toString.tt} $key ${hover.lay(t"")(_.signature)}"
+
+              case Counsel.Failed(id, reason, detail) =>
+                named = t"$id $reason $detail"
+
+              case Unset =>
+                named = t"nothing in twenty seconds"
+
+              case _ =>
+                ()
+
           front.say(Counsel.Closed(t"otter", file))
           eventually(service.configurations == 0)
           val left: Int = service.configurations
@@ -756,7 +789,7 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
           conversing.await()
 
           ( parsed, ready, untyped && still, mended, unready.map(_.toString.tt), homes, left,
-            tones )
+            tones, named.or(t"") )
 
       test(m"a document with no configuration is parsed, and not typed"):
         (seen(0).stdlib.length, seen(2))
@@ -779,6 +812,11 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
 
       . assert: said =>
           said == List(t"answer t1 2 10 40", t"refresh tokens otter", t"answer t2 2 10 40")
+
+      test(m"what a name is, is answered by the typer, of the version it typed"):
+        seen(8)
+
+      . assert(_ == t"h1 2 example.Typed.number def number: Int")
 
       test(m"a configuration has a workspace while a document is of it, and none after"):
         (seen(5), seen(6))

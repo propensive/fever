@@ -243,13 +243,14 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
 
   // A request about a document, to be answered on the typer's thread: from a run of its
   // newest text if it is `fresh`, and otherwise from the last run there is. `false` if the
-  // document is not open.
+  // document is not open, or its newest text is wanted and is known not to be typed.
   def request(path: Text, id: Text, fresh: Boolean, now: Long): Boolean = lock:
     entry(path).lay(false): entry =>
-      if fresh then put(path, entry.copy(fresh = id :: entry.fresh, used = tick()))
-      else put(path, entry.copy(settled = id :: entry.settled, used = tick()))
+      if fresh && entry.broken then false else
+        if fresh then put(path, entry.copy(fresh = id :: entry.fresh, used = tick()))
+        else put(path, entry.copy(settled = id :: entry.settled, used = tick()))
 
-      true
+        true
 
   // A request which is no longer wanted. `true` if it had not yet been answered. A run which
   // was begun for it goes on: it is of the newest text, which is wanted whoever asked.

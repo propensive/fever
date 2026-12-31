@@ -227,6 +227,9 @@ final class Workspace private
 
       List.from(found)
 
+  // When a document of this workspace was last opened, changed or asked about.
+  private val touched: juca.AtomicLong = juca.AtomicLong(java.lang.System.nanoTime)
+
   private val typing: Optional[Typing] = sources.let(Typing(options, _, host, budget))
   private val agenda: Optional[Agenda] = typing.let: typing => Agenda(pace, () => typing.cancel())
   private val typer: juca.AtomicReference[TypeLoop] = juca.AtomicReference()
@@ -445,6 +448,7 @@ final class Workspace private
       group:    Optional[Text] = Unset )
   :   Unit =
 
+    touched.set(now)
     files.put(document, file.or(document))
     group.let(groups.put(document, _))
     documents.open(document, text, version, now)
@@ -453,6 +457,7 @@ final class Workspace private
   // A document's text is changed. `false` if it is not open here, or the edits are not of the
   // text held for it: the whole text is then needed again.
   def change(document: Text, version: Int, edits: List[Edit]): Boolean =
+    touched.set(now)
     val changed: Boolean = documents.change(document, edits, version, now)
     if changed then agenda.let(_.change(document, version, now).unit)
     changed
@@ -496,6 +501,7 @@ final class Workspace private
   :   Optional[Text] =
 
     if !Workspace.methods.has(method) then Workspace.unknown else
+      touched.set(now)
       pending.put(request, Pending(method, query, version))
 
       // What is asked about a name is the typer's, and is answered from a run of the newest
@@ -534,6 +540,17 @@ final class Workspace private
   def runs: Long = typing.lay(0L)(_.runs)
   def begun: Long = agenda.lay(0L)(_.runs)
   def abandoned: Long = agenda.lay(0L)(_.abandoned)
+
+  // Whether there is a driver now; whether it has been let go until something is asked; and
+  // when a document was last opened, changed or asked about, as `System.nanoTime` has it.
+  def live: Boolean = typing.lay(false)(_.live)
+  def parked: Boolean = agenda.lay(false)(_.rested)
+  def used: Long = touched.get
+
+  // The driver is let go, and its threads wait: its documents keep their texts and their
+  // parses, and what was published of them stays shown. It is made again when something is
+  // asked of one of them, or one is opened or changed (doc/lsp.md §14.2).
+  def park(): Unit = agenda.let(_.rest(now))
 
   // Whether the parser's thread has yet to end.
   def alive: Boolean = loop.alive

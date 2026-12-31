@@ -190,6 +190,7 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
   private val begun: Atomic.Long = Atomic(0L)
   private val dropped: Atomic.Long = Atomic(0L)
   private val renewing: Atomic.Int = Atomic(0)
+  private val resting: Atomic.Int = Atomic(0)
   private val running: Atomic[Optional[Running]] = Atomic(Unset)
   private val rereads: LinkedHashSet[Text] = LinkedHashSet()
 
@@ -221,6 +222,7 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
   def open(path: Text, version: Int, now: Long): Unit = lock:
     val before = entry(path)
     if running().lay(false)(_.path == path) then abandon(now)
+    resting() = 0
 
     put
       ( path,
@@ -234,6 +236,7 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
     entry(path).lay(false): entry =>
       if running().lay(false) { run => run.path == path && run.version < version } then abandon(now)
       stirring() = now
+      resting() = 0
       put(path, entry.copy(version = version, changed = now, used = tick()))
       true
 
@@ -259,6 +262,8 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
   def request(path: Text, id: Text, fresh: Boolean, now: Long): Boolean = lock:
     entry(path).lay(false): entry =>
       if fresh && entry.broken then false else
+        resting() = 0
+
         if fresh then put(path, entry.copy(fresh = id :: entry.fresh, used = tick()))
         else put(path, entry.copy(settled = id :: entry.settled, used = tick()))
 
@@ -304,6 +309,17 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
     abandon(now)
     stirred.broadcast()
 
+  // The driver is to be let go, and none made until something is asked of a document or one
+  // is opened or changed (doc/lsp.md §14.2, parking): nothing is typed in the background
+  // meanwhile, since that is what would make one. A run in progress is abandoned.
+  def rest(now: Long): Unit = lock:
+    resting() = 1
+    renewing() = 1
+    abandon(now)
+    stirred.broadcast()
+
+  def rested: Boolean = resting() != 0
+
   // A text which could not be typed when it was tried may be now: the parser has since said
   // how. Nothing, if the text has changed since.
   def retry(path: Text, version: Int): Unit = lock:
@@ -325,7 +341,8 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
   def idle: Boolean = lock:
     running().absent && renewing() == 0 && rereads.isEmpty &&
       entries.valuesIterator.forall: entry =>
-        entry.ready.nil && !entry.asked && !entry.edited && !entry.behind && !entry.partial
+        entry.ready.nil && !entry.asked && !entry.edited && !entry.partial &&
+          (resting() != 0 || !entry.behind)
 
   def awaited: Int = lock:
     entries.valuesIterator.map { entry => (entry.fresh + entry.settled).stdlib.length }.sum
@@ -352,7 +369,8 @@ final class Agenda(pace: Agenda.Pace, cancel: () -> Unit):
         if entry.edited && edited.lay(true)(_(1).due(pace) > entry.due(pace))
         then edited = (path, entry)
 
-        if entry.behind && behind.lay(true)(_(1).used < entry.used) then behind = (path, entry)
+        if resting() == 0 && entry.behind && behind.lay(true)(_(1).used < entry.used)
+        then behind = (path, entry)
 
         if entry.partial && partial.lay(true)(_(1).wholly(pace) > entry.wholly(pace))
         then partial = (path, entry)

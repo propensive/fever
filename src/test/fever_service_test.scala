@@ -881,3 +881,183 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
         kept
 
       . assert(_ == (1, true, List(t"level Typer 1"), true))
+
+      val sound: Text = t"package example\nobject Kept:\n  def number: Int = 1\n"
+      val other: Text = t"/work/other/src/core/other.Thing.scala"
+      val second: Text = t"package other\nobject Thing:\n  def size: Int = 2\n"
+
+      def module(path: Text, name: Text, stamp: Text): Counsel =
+        Counsel.Configured
+          ( t"otter", path, t"/work", name, t"jvm", t"scala", t"3.11.0",
+            List.from(options.stdlib.drop(2)), List(AnalysisTests.library), Nil, Unset, true,
+            stamp )
+
+      def hover(front: Front, id: Text, path: Text, text: Text, name: Text): Text =
+        val spot: pyrocosm.Spot = pyrocosm.Spot(text.s.indexOf(name.s) + 2)
+
+        front.say
+          ( Counsel.Ask(id, Workspace.hover, t"otter", path, 1, Unset, 50, Unset),
+            Counsels.payload(spot) )
+
+        var named: Optional[Text] = Unset
+
+        while named.absent do
+          val parcel: Optional[Liaison.Parcel] = front.next()
+
+          parcel.let(_.message) match
+            case Counsel.Answer(found, _, _, _, _) =>
+              val hover: Optional[pyrocosm.Hover] =
+                parcel.let(_.payload).let(Counsels.hover(_))
+
+              if found == id then named = t"$id ${hover.lay(t"")(_.signature)}"
+
+            case Counsel.Failed(found, reason, detail) =>
+              if found == id then named = t"$id $reason $detail"
+
+            case Unset =>
+              named = t"nothing in twenty seconds"
+
+            case _ =>
+              ()
+
+        named.or(t"")
+
+      // Two modules with a document open in each, where one workspace may have a driver:
+      // each gives its up when the other is used, and makes it again when it is asked.
+      val husbanded: (Boolean, Boolean, (Int, Long), Text, Boolean, Boolean, Text, Boolean) =
+        supervise:
+          val service: Counsellor =
+            Counsellor
+              ( t"1.2.3", List(t"fever", t"daemon"), options, means = Counsellor.Means(live = 1) )
+
+          val (near, far) = Liaison.pair()
+          val front: Front = Front(far)
+          val conversing = async(service.converse(near))
+          val before: Long = Typing.reclaimed
+          front.message()
+
+          front.say(Counsel.Opened(t"otter", file, t"scala", 1, Unset), Counsels.payload(sound))
+          front.say(module(file, t"example/core", t"stamp-1"))
+          heard(front, 1)
+          val one: Optional[Workspace] = service.configuration(t"stamp-1")
+          def asleep(workspace: Workspace): Boolean = workspace.parked && !workspace.live
+          def awake(workspace: Workspace): Boolean = workspace.live && !workspace.parked
+          val lively: Boolean = one.lay(false)(awake(_))
+
+          // The second module's document is opened: the first's workspace gives its driver up.
+          front.say(Counsel.Opened(t"otter", other, t"scala", 1, Unset), Counsels.payload(second))
+          front.say(module(other, t"other/core", t"stamp-2"))
+          eventually(service.configuration(t"stamp-2").lay(false)(_.live))
+          val two: Optional[Workspace] = service.configuration(t"stamp-2")
+          val rested: Boolean = eventually(one.lay(false)(asleep(_)))
+          val counts: (Int, Long) = (service.drivers, service.parked)
+
+          // What is asked of the first's document is answered, by a driver made again; and it
+          // is the second's turn to give its up.
+          val named: Text = hover(front, t"h1", file, sound, t"number")
+          val woken: Boolean = one.lay(false)(awake(_))
+          val turned: Boolean = eventually(two.lay(false)(asleep(_)))
+          val sized: Text = hover(front, t"h2", other, second, t"size")
+
+          // Three drivers have been let go, and nothing holds one: the collector has them.
+          val reclaimed: Boolean = eventually:
+            java.lang.System.gc()
+            Typing.reclaimed - before >= 3
+
+          front.close()
+          conversing.await()
+          (lively, rested, counts, named, woken, turned, sized, reclaimed)
+
+      test(m"a workspace beyond those which may have a driver gives its up"):
+        (husbanded(0), husbanded(1), husbanded(2))
+
+      . assert(_ == (true, true, (1, 1L)))
+
+      test(m"what is asked of a workspace which gave its driver up is answered, by another"):
+        (husbanded(3), husbanded(4))
+
+      . assert(_ == (t"h1 def number: Int", true))
+
+      test(m"and the workspace used less recently gives its up in its turn"):
+        (husbanded(5), husbanded(6))
+
+      . assert(_ == (true, t"h2 def size: Int"))
+
+      test(m"a driver which is given up is held by nothing: the collector takes it back"):
+        husbanded(7)
+
+      . assert(_ == true)
+
+      // One module, whose workspace keeps a driver a tenth of a second when nothing is asked.
+      val idled: (Boolean, Long, Text, Boolean) =
+        supervise:
+          val service: Counsellor =
+            Counsellor
+              ( t"1.2.3", List(t"fever", t"daemon"), options, linger = 200L,
+                means = Counsellor.Means(idle = 100L) )
+
+          val (near, far) = Liaison.pair()
+          val front: Front = Front(far)
+          val conversing = async(service.converse(near))
+          front.message()
+          front.say(Counsel.Opened(t"otter", file, t"scala", 1, Unset), Counsels.payload(sound))
+          front.say(module(file, t"example/core", t"stamp-1"))
+          heard(front, 1)
+          val one: Optional[Workspace] = service.configuration(t"stamp-1")
+          val rested: Boolean = eventually(one.lay(false) { home => home.parked && !home.live })
+          val parkings: Long = service.parked
+          val named: Text = hover(front, t"h1", file, sound, t"number")
+          val again: Boolean = eventually(service.parked > parkings)
+          front.close()
+          conversing.await()
+          (rested, parkings, named, again)
+
+      test(m"a workspace of which nothing is asked for a while gives its driver up"):
+        (idled(0), idled(1))
+
+      . assert(_ == (true, 1L))
+
+      test(m"it makes one again when it is asked, and gives that up in its turn"):
+        (idled(2), idled(3))
+
+      . assert(_ == (t"h1 def number: Int", true))
+
+      // Two modules, and a heap which is always said to be over its allowance: the one used
+      // less recently gives its driver up, and the other keeps its own, which is counted.
+      val strained: (Boolean, Boolean, Boolean, Text) =
+        supervise:
+          val means: Counsellor.Means =
+            Counsellor.Means(allowance = 100L, settle = 0L, heap = settled => 1000L)
+
+          val service: Counsellor =
+            Counsellor(t"1.2.3", List(t"fever", t"daemon"), options, linger = 200L, means = means)
+
+          val (near, far) = Liaison.pair()
+          val front: Front = Front(far)
+          val conversing = async(service.converse(near))
+          front.message()
+          front.say(Counsel.Opened(t"otter", file, t"scala", 1, Unset), Counsels.payload(sound))
+          front.say(module(file, t"example/core", t"stamp-1"))
+          heard(front, 1)
+          front.say(Counsel.Opened(t"otter", other, t"scala", 1, Unset), Counsels.payload(second))
+          front.say(module(other, t"other/core", t"stamp-2"))
+          eventually(service.configuration(t"stamp-2").lay(false)(_.live))
+          val one: Optional[Workspace] = service.configuration(t"stamp-1")
+          val two: Optional[Workspace] = service.configuration(t"stamp-2")
+          val rested: Boolean = eventually(one.lay(false) { home => home.parked && !home.live })
+          val counted: Boolean = eventually(service.strained > 0L)
+          val kept: Boolean = two.lay(false)(_.live) && !two.lay(true)(_.parked)
+          val sized: Text = hover(front, t"h2", other, second, t"size")
+          front.close()
+          conversing.await()
+          (rested, counted, kept, sized)
+
+      test(m"over its allowance, the workspace used less recently gives its driver up"):
+        strained(0)
+
+      . assert(_ == true)
+
+      test(m"the one used most recently keeps its own, which is counted, and answers"):
+        (strained(1), strained(2), strained(3))
+
+      . assert(_ == (true, true, t"h2 def size: Int"))

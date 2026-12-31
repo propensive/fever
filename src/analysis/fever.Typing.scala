@@ -122,6 +122,20 @@ object Typing:
   private final class Note:
     val shape: Atomic[Optional[Shape]] = Atomic(Unset)
 
+  // Every driver which has been made, and every one of them the collector has taken back
+  // (doc/lsp.md §14.5). They differ by the drivers there are; and by any which was let go and
+  // is held still, which is a leak, and is what this is counted to find.
+  private val cleaner: java.lang.ref.Cleaner = java.lang.ref.Cleaner.create().nn
+  private val born: juca.AtomicLong = juca.AtomicLong()
+  private val gone: juca.AtomicLong = juca.AtomicLong()
+
+  def made: Long = born.get
+  def reclaimed: Long = gone.get
+
+  private def enrol(driver: Interactive): Unit =
+    born.incrementAndGet()
+    cleaner.register(driver, () => gone.incrementAndGet().unit).unit
+
   // A driver is made again when it has made this many runs: it has some 130,000 (fact 13).
   private val runs: Long = 100000L
 
@@ -493,6 +507,7 @@ extends TypeLoop.Typist:
         Unset
       else
         Typing.complete(fresh)
+        Typing.enrol(fresh)
         made.incrementAndGet()
         done.set(0L)
         spent.set(0L)
@@ -505,7 +520,18 @@ extends TypeLoop.Typist:
     Optional(session.getAndSet(null)).let(_.shut())
 
   def cancel(): Unit = Optional(session.get).let(_.cancel().unit)
-  def renew(): Unit = drop()
+
+  // On the typer's thread: the driver is let go, and with it everything which is of it, so
+  // that nothing here holds what it made while there is none (doc/lsp.md §14.2).
+  def renew(): Unit =
+    drop()
+    shapes.clear()
+    handed.clear()
+    references.clear()
+    settled.clear()
+    marred.clear()
+    unfit.clear()
+    results.clear()
 
   // The driver's run is stuck, and so is the thread which asked for it: it is let go from
   // another, and whatever that run comes to is not kept.

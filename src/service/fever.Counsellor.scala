@@ -93,6 +93,26 @@ object Counsellor:
 
     library + syntax
 
+  // How much of the heap is in use, in bytes: after a collection, if it is to be `settled`,
+  // which is what an allowance is held against, and costs a pause.
+  def heap(settled: Boolean): Long =
+    val runtime: java.lang.Runtime = java.lang.Runtime.getRuntime.nn
+    if settled then runtime.gc()
+    runtime.totalMemory - runtime.freeMemory
+
+  // What the service keeps within (doc/lsp.md §14.2): a driver is the unit memory is given
+  // back by, and a workspace which is parked has given its up. `live` is how many workspaces
+  // may have a driver at once; `idle` how long, in milliseconds, one keeps a driver of which
+  // nothing is asked; `allowance` the heap in use, in bytes, beyond which the workspace used
+  // least recently gives its up; `settle` how often at most, in milliseconds, the heap is
+  // collected to learn that; and `heap` what says how much is in use. All are first figures.
+  case class Means
+    ( live:      Int             = 4,
+      idle:      Long            = 600000L,
+      allowance: Long            = java.lang.Runtime.getRuntime.nn.maxMemory/2,
+      settle:    Long            = 30000L,
+      heap:      Boolean -> Long = heap(_) )
+
   // What a document says of itself which says what it is compiled with, as a script of Fever's
   // does in its header (the master design, §3.6): how much of its beginning is not Scala, and
   // the options and the classpath, if what says them can be read. Which documents these are,
@@ -161,7 +181,8 @@ class Counsellor
     options:  List[Text],
     capacity: Int  = Counsellor.capacity,
     linger:   Long = Counsellor.linger,
-    own:      (Text, Text) -> Optional[Counsellor.Own] = (path, text) => Unset )
+    own:      (Text, Text) -> Optional[Counsellor.Own] = (path, text) => Unset,
+    means:    Counsellor.Means = Counsellor.Means() )
 extends LspService(t"fever", release):
 
   import Counsellor.{Held, Own, Self}
@@ -197,6 +218,12 @@ extends LspService(t"fever", release):
   // The configurations whose workspaces no document is of, and when each came to be so.
   private val vacated: juc.ConcurrentHashMap[Text, juca.AtomicLong] = juc.ConcurrentHashMap()
   private val sweeping: juca.AtomicBoolean = juca.AtomicBoolean()
+
+  // How many times a workspace has given up its driver; how many times the heap was over its
+  // allowance with nothing left to give up; and when the heap was last collected to be read.
+  private val parkings: juca.AtomicLong = juca.AtomicLong()
+  private val straits: juca.AtomicLong = juca.AtomicLong()
+  private val settled: juca.AtomicLong = juca.AtomicLong(Long.MinValue)
 
   // The documents which say what they are compiled with, each with the beginning of it which
   // is veiled.
@@ -292,6 +319,7 @@ extends LspService(t"fever", release):
       notice(t"error", t"fever: the compiler refused the options of ${configuration.module}").unit
 
     made.let(homes.put(key, _))
+    if made.present && sweeping.compareAndSet(false, true) then watch()
     made
 
   // A workspace of a configuration which no document is of any longer is kept a while, and
@@ -325,9 +353,56 @@ extends LspService(t"fever", release):
         vacated.remove(entry(0))
         Optional(homes.remove(entry(0))).let(_.shut())
 
+  // The workspaces which have a driver, or are about to: those with a typer which have not
+  // given theirs up. The one used most recently is last.
+  private def awake(): scala.List[Workspace] =
+    val found: scala.collection.mutable.ArrayBuffer[Workspace] =
+      scala.collection.mutable.ArrayBuffer()
+
+    homes.values.nn.forEach: workspace =>
+      if workspace.nn.typed && !workspace.nn.parked then found += workspace.nn
+
+    found.toList.sortBy(_.used)
+
+  private def park(workspace: Workspace): Unit =
+    workspace.park()
+    parkings.incrementAndGet().unit
+
+  // Drivers are given up, by the workspaces used least recently, until the service is
+  // within its means: one of which nothing has been asked for a while; any beyond the
+  // number which may have one; and one more, if the heap is over its allowance after a
+  // collection, which is asked for no more often than `settle`. The workspace used most
+  // recently keeps its driver whatever the heap is: there is then nothing left to give up,
+  // which is counted, since it is a fault to be found. Within `making`.
+  private def husband(): Unit =
+    val now: Long = java.lang.System.nanoTime
+    val before: scala.List[Workspace] = awake()
+
+    val rested: scala.List[Workspace] = before.filter: workspace =>
+      workspace.idle && now - workspace.used >= means.idle*1000000L
+
+    rested.foreach(park(_))
+    val kept: scala.List[Workspace] = before.filterNot(rested.contains(_))
+    val excess: Int = kept.length - means.live.max(1)
+    kept.take(excess.max(0)).foreach(park(_))
+    val left: scala.List[Workspace] = kept.drop(excess.max(0))
+    val due: Boolean = settled.get == Long.MinValue || now - settled.get >= means.settle*1000000L
+
+    if !left.isEmpty && due && means.heap(false) > means.allowance then
+      settled.set(now)
+
+      if means.heap(true) > means.allowance then
+        if left.length > 1 then park(left.head) else straits.incrementAndGet().unit
+
+  // A workspace which had given its driver up, and is making one again for what was just
+  // asked of it or changed in it, is one more with a driver: another gives its up at once,
+  // if that is one too many, and not when the heap is next looked at.
+  private def roused(workspace: Workspace, rested: Boolean): Unit =
+    if rested && !workspace.parked then making(husband())
+
   // A thread which sweeps while anything lingers, and ends when nothing does.
   private def watch(): Unit =
-    val pause: Long = (linger/4).max(20L).min(30000L)
+    val pause: Long = (linger.min(means.idle)/4).max(20L).min(30000L)
 
     val body: Runnable = () =>
       while sweeping.get do
@@ -335,7 +410,8 @@ extends LspService(t"fever", release):
 
         making:
           sweep()
-          if vacated.isEmpty then sweeping.set(false)
+          husband()
+          if vacated.isEmpty && homes.isEmpty then sweeping.set(false)
 
     val thread: Thread = new Thread(body)
     thread.setDaemon(true)
@@ -352,6 +428,12 @@ extends LspService(t"fever", release):
   def configurations: Int = homes.size
   def configuration(key: Text): Optional[Workspace] = Optional(homes.get(key))
   def veils: Int = selves.size
+
+  // How many workspaces have a driver or are about to; how many times one has given its up;
+  // and how many times the heap was over its allowance with none left to give.
+  def drivers: Int = making(awake().length)
+  def parked: Long = parkings.get
+  def strained: Long = straits.get
 
   // ── a document which says what it is compiled with ───────────────────────────────────────
 
@@ -463,6 +545,7 @@ extends LspService(t"fever", release):
                 subject.session )
 
             vacate(subject.home)
+            husband()
 
   // Edits which are not of the text held mean Fever's copy has parted from the editor's, and
   // nothing true can be said of it: the document is let go, and the front asked to open it
@@ -475,8 +558,11 @@ extends LspService(t"fever", release):
     Optional(held.get(document)).let: subject =>
       home(subject).let: workspace =>
         val made: List[Edit] = edits.map: edit => Edit(edit.start, edit.end, edit.text)
+        val rested: Boolean = workspace.parked
+        val fits: Boolean = revise(workspace, session, path, version, made)
+        roused(workspace, rested)
 
-        if !revise(workspace, session, path, version, made) then
+        if !fits then
           selves.remove(document)
           held.remove(document)
           workspace.close(document)
@@ -513,12 +599,15 @@ extends LspService(t"fever", release):
     val place: Optional[Workspace] = Optional(held.get(document)).lay(workspace)(home(_))
 
     place.lay(request.fail(LspService.unavailable, t"no document is open").unit): workspace =>
+      val rested: Boolean = workspace.parked
       asked.put(request.id, request)
 
       workspace.ask(request.id, document, request.method, request.payload, request.ask.version).let:
         reason =>
           asked.remove(request.id)
           request.fail(reason).unit
+
+      roused(workspace, rested)
 
   override def cancel(request: LspService.Request): Unit =
     asked.remove(request.id)

@@ -49,7 +49,9 @@ import threads.platformThreads
 //     java -Xmx4g -cp out/fever/test/assembly.dest/out.jar fever.serviceSoak \
 //       <options> <classpath> <rounds> <source>...
 //
-// as `typerSoak` is given them. In each round one editor breaks a definition's name in one
+// as `typerSoak` is given them. Sources of several directories are as many modules, and each
+// editor has the one which is its turn's, with the first of its sources open; all are
+// compiled against the one classpath. In each round one editor breaks a definition's name in one
 // of its documents and mends it, waits for the typer to reach the mended text, and asks
 // what the name is; so each editor's workspace is used in its turn, and gives its driver up
 // when the others are. Now and then an editor closes its documents and opens them again. At
@@ -90,14 +92,25 @@ object serviceSoak uses soundness.threads:
       val allowance: Int = setting("FEVER_SOAK_ALLOWANCE", 0)
       val bodies: Boolean = setting("FEVER_SOAK_BODIES", 0) != 0
       val detail: Boolean = setting("FEVER_SOAK_DETAIL", 0) != 0
-      val sources: List[Text] = List.from(stated.drop(3).map(_.tt))
-      val shown: List[Text] = List.from(sources.stdlib.take(open))
+
+      // The sources of each directory are a module of their own, in the order they are
+      // given; an editor has the module which is its turn's, and the first of its sources
+      // open.
+      val modules: scala.List[List[Text]] =
+        val named: scala.List[String] = stated.drop(3)
+        def home(file: String): String = file.substring(0, file.lastIndexOf('/') + 1).nn
+
+        named.map(home(_)).distinct.map: directory =>
+          List.from(named.filter(home(_) == directory).map(_.tt))
+
+      def sources(editor: Int): List[Text] = modules(editor%modules.length)
+      def shown(editor: Int): List[Text] = List.from(sources(editor).stdlib.take(open))
       val classpath: Text = Soaking.read(stated(1)).trim.nn.tt
       val options: List[Text] = List.from(Soaking.words(Soaking.read(stated.head)).map(_.tt))
       val standing: List[Text] = options + List(t"-classpath", classpath)
 
       val read: scala.collection.immutable.Map[Text, Text] =
-        shown.stdlib.map { file => file -> Soaking.read(file.s).tt }.toMap
+        modules.flatMap(_.stdlib.take(open)).map { file => file -> Soaking.read(file.s).tt }.toMap
 
       def texts(file: Text): Text = read.getOrElse(file, t"")
       val runtime: java.lang.Runtime = java.lang.Runtime.getRuntime.nn
@@ -224,13 +237,13 @@ object serviceSoak uses soundness.threads:
         def configured(editor: Int, file: Text): Counsel =
           Counsel.Configured
             ( session(editor), file, t"/soak", t"soak/${editor.toString.tt}", t"jvm", t"scala",
-              t"soak", options, List(classpath), sources, Unset, true,
+              t"soak", options, List(classpath), sources(editor), Unset, true,
               t"soak-${editor.toString.tt}" )
 
         // An editor opens its documents, and waits until each is typed: in whichever order
         // they are, since what is heard while waiting for one is not heard again.
         def begin(editor: Int): Unit =
-          shown.each: file =>
+          shown(editor).each: file =>
             versions((editor, file)) = 1
             noted -= ((editor, file))
             val opened: Counsel = Counsel.Opened(session(editor), file, t"scala", 1, Unset)
@@ -238,7 +251,7 @@ object serviceSoak uses soundness.threads:
             say(configured(editor, file))
 
           val wanted: scala.collection.mutable.HashSet[Text] =
-            scala.collection.mutable.HashSet.from(shown.stdlib)
+            scala.collection.mutable.HashSet.from(shown(editor).stdlib)
 
           val name: Text = session(editor)
 
@@ -254,11 +267,17 @@ object serviceSoak uses soundness.threads:
             unanswered += 1
             out.println(s"editor ${editor}: ${wanted.size} of its documents NOT TYPED when opened")
 
-        def end(editor: Int): Unit = shown.each: file => say(Counsel.Closed(session(editor), file))
+        // How long each round of each module took.
+        val lasted: scala.Array[scala.collection.mutable.ArrayBuffer[Long]] =
+          scala.Array.fill(modules.length)(scala.collection.mutable.ArrayBuffer[Long]())
+
+        def end(editor: Int): Unit =
+          shown(editor).each: file => say(Counsel.Closed(session(editor), file))
 
         def round(number: Int): Unit =
           val editor: Int = number%editors
-          val file: Text = shown.stdlib((number/editors)%shown.stdlib.length)
+          val mine: scala.List[Text] = shown(editor).stdlib
+          val file: Text = mine((number/editors)%mine.length)
           val text: Text = texts(file)
           val place: Int = spot(text)
           val version: Int = versions((editor, file))
@@ -316,6 +335,7 @@ object serviceSoak uses soundness.threads:
           if !answered then unanswered += 1
           if !reason.s.isEmpty then refused += 1
           val took: Long = (java.lang.System.nanoTime - start)/1000000L
+          lasted(editor%modules.length) += took
 
           if number%editors == editors - 1 || !reached || !answered || !reason.s.isEmpty then
             val held: Long = heap()
@@ -355,6 +375,16 @@ object serviceSoak uses soundness.threads:
         while !settled && waits < 60 do
           Thread.sleep(500L)
           waits += 1
+
+        // What a round took, for each module there is more than one of.
+        if modules.length > 1 then modules.indices.foreach: index =>
+          val times: scala.List[Long] = lasted(index).toList.sorted
+          val file: String = modules(index).stdlib.head.s
+          val name: String = file.substring(file.lastIndexOf('/') + 1).nn
+
+          if !times.isEmpty then out.println:
+            s"${name}: ${times.length} rounds, ${times(times.length/2)} ms the median and " +
+              s"${times.last} ms the longest"
 
         val after: Long = heap()
         val held: Long = (Typing.made - born) - (Typing.reclaimed - taken)

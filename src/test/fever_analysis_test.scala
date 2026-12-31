@@ -3208,6 +3208,29 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == (true, true, List(pyrocosm.Sort.Val)))
 
+      // Whether one thing which may be written is offered, and before another.
+      def sooner(shown: List[Text], first: Text, second: Text): Boolean =
+        val one: Int = shown.stdlib.indexOf(first)
+        val other: Int = shown.stdlib.indexOf(second)
+        one >= 0 && other >= 0 && one < other
+
+      test(m"after a dot, what the thing declares is before what everything has"):
+        val (shown, said) = written(t"c4", place(text, t"twice") - 1)
+
+        ( sooner(shown, t"twice def", t"toString def"), sooner(shown, t"Box class", t"equals def"),
+          said.lay(Nil)(_.candidates.map(_.rank)) == List.from(shown.stdlib.indices) )
+
+      . assert(_ == (true, true, true))
+
+      test(m"in scope, what is local is first, then the object's own, then what packages hold"):
+        val (shown, said) = written(t"c5", place(text, t"one", 3) - 1)
+
+        ( sooner(shown, t"total var", t"one val"), sooner(shown, t"count parameter", t"other def"),
+          sooner(shown, t"other def", t"Option object"),
+          sooner(shown, t"one val", t"toString def") )
+
+      . assert(_ == (true, true, true, true))
+
       test(m"within a call, each declaration it may be of, the one it is, and the parameter"):
         val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(place(text, t"twice") + 5))
         workspace.ask(t"g1", file(t"A"), Workspace.signature, query, 1)

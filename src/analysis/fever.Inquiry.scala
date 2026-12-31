@@ -64,7 +64,8 @@ import providers.soundnessProvider
 // tree as it was typed: what is in scope, or the members of what is before the dot, with the
 // extensions and conversions which apply. Each is a candidate and a subject, so that another
 // tool may say more of it; several declarations of one name are one candidate, which is the
-// first of them. They are in the order of their labels, which is all the rank there is yet.
+// first of them. They are ranked by how near they are to where they would be written
+// (`nearness`), and by their labels among those which are as near.
 //
 // **What is shown which is not written** (`inlayHint`), within an extent: the type of a
 // value or a method which has none written, after its name or its parameters; the name of
@@ -178,7 +179,7 @@ object Inquiry:
         if !symbol.exists then scala.Nil
         else scala.List(Named(symbol, tree, Extent(span.start, span.end), false, path))
 
-    . nextOption.getOrElse(Unset)
+    . nextOption().getOrElse(Unset)
 
   private def classed(symbol: Symbol)(using Context): pyrocosm.Sort =
     if symbol.is(Flags.ModuleClass) then pyrocosm.Sort.Object
@@ -484,6 +485,37 @@ object Inquiry:
   private def deprecated(symbol: Symbol)(using Context): Boolean =
     try symbol.isDeprecated catch case NonFatal(error) => false
 
+  // How near a thing which may be written is to where it would be, the nearest least: what
+  // is local to a method, or a parameter; what the thing before the dot declares itself, or
+  // a class the place is within; what those inherit; what an extension or a conversion
+  // gives, and what else is in scope which a package does not hold; what a package holds;
+  // and last what everything has, as `Any` and `Object` give it, which is seldom what is
+  // meant. What is deprecated is after everything which is not.
+  private def nearness
+    ( symbol: Symbol, receiver: Optional[Symbol], within: scala.List[Symbol] )
+    ( using Context )
+  :   Int =
+
+    def universal(owner: Symbol): Boolean =
+      val all = Symbols.defn
+      owner == all.AnyClass || owner == all.ObjectClass || owner == all.AnyValClass ||
+        owner == all.MatchableClass
+
+    try
+      val owner: Symbol = symbol.owner
+      val homes: scala.List[Symbol] = receiver.lay(within)(scala.List(_))
+      def packed: Boolean = owner.is(Flags.Package) || owner.isPackageObject
+
+      if !symbol.exists then 4
+      else if deprecated(symbol) then 6
+      else if universal(owner) then 5
+      else if symbol.is(Flags.Param) || (owner.exists && owner.isTerm) then 0
+      else if homes.contains(owner) then 1
+      else if homes.exists(_.derivesFrom(owner)) then 2
+      else if packed && receiver.absent then 4
+      else 3
+    catch case NonFatal(error) => 4
+
   // What may be written at an offset: the extent it replaces, which is what has been typed
   // of a name there, and each candidate.
   def candidates(offset: Int)(using context: Context): pyrocosm.Candidates =
@@ -491,7 +523,33 @@ object Inquiry:
       SourcePosition(context.compilationUnit.source, Spans.Span(offset))
 
     val (start, found) = Completion.completions(position)
-    val ordered: scala.List[Completion] = found.sortBy(_.label)
+
+    // The class of what is before the dot, if the place is after one; and the classes the
+    // place is within, the innermost first.
+    val path: scala.List[tpd.Tree] =
+      try Navigation.pathTo(context.compilationUnit.tpdTree, Spans.Span(offset))
+      catch case NonFatal(error) => scala.Nil
+
+    val receiver: Optional[Symbol] = path.headOption match
+      case Some(tree: tpd.Select) =>
+        val symbol: Symbol =
+          try tree.qualifier.tpe.widenDealias.classSymbol catch case NonFatal(error) => NoSymbol
+
+        if symbol.exists then symbol else Unset
+
+      case _ =>
+        Unset
+
+    val within: scala.List[Symbol] = path.collect:
+      case tree: tpd.TypeDef if tree.symbol.exists && tree.symbol.isClass => tree.symbol
+
+    def near(completion: Completion): Int =
+      if completion.symbols.isEmpty then 4
+      else completion.symbols.map(nearness(_, receiver, within)).min
+
+    val ordered: scala.List[Completion] = found.sortBy: completion =>
+      (near(completion), completion.label)
+
     val subjects: ArrayBuffer[pyrocosm.Subject] = ArrayBuffer()
     val candidates: ArrayBuffer[pyrocosm.Candidate] = ArrayBuffer()
 

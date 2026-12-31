@@ -57,6 +57,9 @@ import threads.platformThreads
 // if it is not given; `FEVER_SOAK_OPEN` how many of the sources each has open, two; and
 // `FEVER_SOAK_LIVE` how many workspaces may have a driver, two. `FEVER_SOAK_ALLOWANCE` is an
 // allowance for the heap, in megabytes, which is otherwise half of what the JVM may have.
+// `FEVER_SOAK_BODIES`, if it is not nought, has each round edit within a body, where it
+// otherwise edits a definition's name.
+// `FEVER_SOAK_DETAIL`, if it is not nought, has it say what is said of each text.
 //
 // It says what the heap holds after a collection as it goes, how many drivers have been made
 // and how many the collector has taken back, and how many threads there are. Its status is
@@ -85,6 +88,8 @@ object serviceSoak uses soundness.threads:
       val open: Int = setting("FEVER_SOAK_OPEN", 2)
       val live: Int = setting("FEVER_SOAK_LIVE", 2)
       val allowance: Int = setting("FEVER_SOAK_ALLOWANCE", 0)
+      val bodies: Boolean = setting("FEVER_SOAK_BODIES", 0) != 0
+      val detail: Boolean = setting("FEVER_SOAK_DETAIL", 0) != 0
       val sources: List[Text] = List.from(stated.drop(3).map(_.tt))
       val shown: List[Text] = List.from(sources.stdlib.take(open))
       val classpath: Text = Soaking.read(stated(1)).trim.nn.tt
@@ -107,6 +112,25 @@ object serviceSoak uses soundness.threads:
         val found: Int = text.s.indexOf("\n  def ", text.length/3)
         (if found < 0 then text.s.indexOf("def ") + 4 else found + 7).max(0)
 
+      // A place within a body where a space may be written: after the first bracket of the
+      // first line of a body which is on the lines after its definition's, for the first there
+      // is from `place` which has one before anything is quoted; or `place`, if there is none.
+      def body(text: Text, place: Int): Int =
+        val found: Int = text.s.indexOf(" =\n    ", place)
+
+        if found < 0 then place else
+          val end: Int = text.s.indexOf('\n', found + 3)
+          val line: String = text.s.substring(found + 3, if end < 0 then text.length else end).nn
+          val bracket: Int = line.indexOf('(')
+          val quote: Int = line.indexOf('"')
+
+          if bracket < 0 || (quote >= 0 && quote < bracket) || line.contains("//")
+          then body(text, found + 3)
+          else found + 3 + bracket + 1
+
+      // The documents in a body of which spaces are now written.
+      val noted: scala.collection.mutable.HashSet[(Int, Text)] = scala.collection.mutable.HashSet()
+
       val before: Int = threads.getThreadCount
       val born: Long = Typing.made
       val taken: Long = Typing.reclaimed
@@ -119,6 +143,13 @@ object serviceSoak uses soundness.threads:
 
       val service: Counsellor =
         Counsellor(t"soak", List(t"fever", t"daemon"), standing, linger = 2000L, means = means)
+
+      // How many runs have typed a body and spared the rest, in the workspaces there are.
+      def brief(): Long =
+        def runs(editor: Int): Long =
+          service.configuration(t"soak-${editor.toString.tt}").lay(0L)(_.brief)
+
+        (0 until editors).map(runs(_)).sum
 
       val heard: juc.LinkedBlockingQueue[Liaison.Parcel] = juc.LinkedBlockingQueue()
       var unanswered: Int = 0
@@ -151,13 +182,26 @@ object serviceSoak uses soundness.threads:
           var found: Boolean = false
 
           while !found && java.lang.System.nanoTime < limit do
-            Optional(heard.poll(1L, juc.TimeUnit.SECONDS)).let(_.message).let: message =>
-              // What the service has to say of a fault is not lost for being unasked for.
-              message match
-                case Counsel.Notice(grade, said, _) => out.println(s"${grade.s}: ${said.s}")
-                case _                              => ()
+            Optional(heard.poll(1L, juc.TimeUnit.SECONDS)).let: parcel =>
+              // What the service has to say of a fault is not lost for being unasked for;
+              // nor, if it is wanted, is what the parser and the typer say of a text.
+              parcel.message match
+                case Counsel.Notice(grade, said, _) =>
+                  out.println(s"${grade.s}: ${said.s}")
 
-              if wanted(message) then found = true
+                case Counsel.Publish(_, path, grade, version, _, _) if detail =>
+                  parcel.payload.let(Counsels.findings(_)).let: slice =>
+                    slice.findings.each: finding =>
+                      val line: String = finding.message.s.linesIterator.next().trim.nn
+
+                      out.println:
+                        s"  ${grade.toString}, ${path.s.drop(path.s.lastIndexOf('/') + 1)} " +
+                          s"${version.lay("-")(_.toString)} at ${finding.start.or(-1)}: $line"
+
+                case _ =>
+                  ()
+
+              if wanted(parcel.message) then found = true
 
           found
 
@@ -181,6 +225,7 @@ object serviceSoak uses soundness.threads:
         def begin(editor: Int): Unit =
           shown.each: file =>
             versions((editor, file)) = 1
+            noted -= ((editor, file))
             val opened: Counsel = Counsel.Opened(session(editor), file, t"scala", 1, Unset)
             say(opened, Counsels.payload(texts(file)))
             say(configured(editor, file))
@@ -212,11 +257,31 @@ object serviceSoak uses soundness.threads:
           val version: Int = versions((editor, file))
           val start: Long = java.lang.System.nanoTime
 
-          // The name is broken, and mended: the text is then what it was.
-          val broken: pyrocosm.Edit = pyrocosm.Edit(place, place, t"q")
-          val mended: pyrocosm.Edit = pyrocosm.Edit(place, place + 1, t"")
-          say(Counsel.Changed(session(editor), file, version + 1, List(broken)))
-          say(Counsel.Changed(session(editor), file, version + 2, List(mended)))
+          // The name is broken, and mended: the text is then what it was. Or, if it is bodies
+          // which are edited, two spaces are written within one, and in the document's next
+          // round taken out, each by two edits: so that every round is one text typed, which
+          // differs from the last within a body alone.
+          if !bodies then
+            val broken: pyrocosm.Edit = pyrocosm.Edit(place, place, t"q")
+            val mended: pyrocosm.Edit = pyrocosm.Edit(place, place + 1, t"")
+            say(Counsel.Changed(session(editor), file, version + 1, List(broken)))
+            say(Counsel.Changed(session(editor), file, version + 2, List(mended)))
+          else
+            val within: Int = body(text, place)
+
+            def edit(start: Int, end: Int, text: Text): pyrocosm.Edit =
+              pyrocosm.Edit(start, end, text)
+
+            val (first, second) =
+              if noted.remove((editor, file))
+              then (edit(within, within + 1, t""), edit(within, within + 1, t""))
+              else
+                noted += ((editor, file))
+                (edit(within, within, t" "), edit(within, within, t" "))
+
+            say(Counsel.Changed(session(editor), file, version + 1, List(first)))
+            say(Counsel.Changed(session(editor), file, version + 2, List(second)))
+
           versions((editor, file)) = version + 2
           val reached: Boolean = typed(session(editor), file, version + 2)
           if !reached then unanswered += 1
@@ -255,6 +320,7 @@ object serviceSoak uses soundness.threads:
                 s"${Typing.made - born} drivers made, ${Typing.reclaimed - taken} taken back, " +
                 s"${service.drivers} awake, ${service.parked} parkings, " +
                 s"${service.recycled} made again, ${service.strained} strained; " +
+                s"${brief()} brief runs; " +
                 s"${threads.getThreadCount} threads" +
                 (if !reached then "; NOT TYPED" else "") +
                 (if !answered then "; NOT ANSWERED" else "") +

@@ -121,6 +121,11 @@ object Payloads:
   def sites(sites: pyrocosm.Sites): Data = pyrocosm.Counsels.payload(sites)
   def marks(marks: pyrocosm.Marks): Data = pyrocosm.Counsels.payload(marks)
 
+  // The query of what may be written at an offset, if that is what the bytes are; and the
+  // answer.
+  def prompt(payload: Data): Optional[pyrocosm.Prompt] = pyrocosm.Counsels.prompt(payload)
+  def candidates(candidates: pyrocosm.Candidates): Data = pyrocosm.Counsels.payload(candidates)
+
   // A level's slice of diagnostics: everything the compiler said of the text at that level.
   def findings(remarks: List[Remark]): Data =
     pyrocosm.Counsels.payload(pyrocosm.Findings(remarks.map(finding(_))))

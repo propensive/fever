@@ -2657,6 +2657,47 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == t"s1 stale")
 
+      // What may be written, each as its label and its sort.
+      def written(id: Text, offset: Int): (List[Text], Optional[pyrocosm.Candidates]) =
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(offset))
+        workspace.ask(id, file(t"A"), Workspace.completion, query, 1)
+
+        val said: Optional[pyrocosm.Candidates] =
+          Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS)).let: said =>
+            said(2).let(pyrocosm.Counsels.candidates(_))
+
+        val shown: List[Text] = said.lay(Nil): said =>
+          said.candidates.map: candidate =>
+            t"${candidate.label} ${pyrocosm.Counsels.word(candidate.sort)}"
+
+        (shown, said)
+
+      test(m"after a dot, what may be written is what the thing before it has"):
+        val (shown, said) = written(t"c1", place(text, t"twice") - 1)
+        val twice = said.lay(Nil)(_.candidates.filter(_.label == t"twice"))
+
+        ( shown.filter(_.s.startsWith("tw")), said.let(_.start) == place(text, t"twice") - 1,
+          twice.map(_.key), twice.map(_.overload).stdlib.distinct.length, said.let(_.partial),
+          shown.has(t"Box class") )
+
+      . assert: said =>
+          said ==
+            ( List(t"twice def", t"twice def"), true, List(t"p.B.twice", t"p.B.twice"), 2, false,
+              true )
+
+      test(m"within a name, it is what begins as the name does so far"):
+        val (shown, said) = written(t"c2", place(text, t"twice") + 1)
+        (shown, said.let(_.start) == place(text, t"twice") - 1, said.let(_.end))
+
+      . assert(_ == (List(t"twice def", t"twice def"), true, place(text, t"twice") + 1))
+
+      test(m"where a name begins, it is what is in scope which begins so"):
+        val (shown, said) = written(t"c3", place(text, t"one", 2))
+        val subjects = said.lay(Nil)(_.subjects.filter(_.key == t"p.A.one"))
+        (shown.has(t"one val"), shown.has(t"other def"), subjects.map(_.sort))
+
+      . assert(_ == (true, true, List(pyrocosm.Sort.Val)))
+
       test(m"a source an editor has open is named by the version it has there"):
         workspace.open(file(t"B"), library, 4, group = t"otter")
         val said = sites(t"d5", Workspace.definition, place(text, t"twice"))

@@ -863,12 +863,11 @@ extends TypeLoop.Typist:
           results.put(document, result.copy(colours = colours, tint = Colours.stamp(colours)))
           true
 
-  // What is asked about the name at an offset of a document (`Inquiry`), from the last run
+  // What is asked about an offset of a document (`Inquiry`), from the last run
   // of it: which is to have been of `revision`, and the last of its source. An offset within
   // a mask is of nothing, since what was typed there is not what the text has. Nothing, if
   // there is no such run. Asked on the typer's thread.
-  def inquire(document: Text, revision: Revision, method: Text, spot: pyrocosm.Spot)
-  :   Optional[Data] =
+  def inquire(document: Text, revision: Revision, method: Text, offset: Int): Optional[Data] =
 
     val file = host.file(document)
 
@@ -881,7 +880,7 @@ extends TypeLoop.Typist:
           Optional(results.get(document)).lay(false)(_.version == revision.version)
 
       val masked: Boolean = draft.masks.stdlib.exists: mask =>
-        mask.extent.start <= spot.offset && spot.offset <= mask.extent.end
+        mask.extent.start <= offset && offset <= mask.extent.end
 
       if !fit then Unset else Optional(session.get).let: driver =>
         // What text the driver has of another source, and so what a place in it is of: a
@@ -905,8 +904,6 @@ extends TypeLoop.Typist:
             Optional(session.unit(file.s)).let: unit =>
               given context: Contexts.Context = session.context.fresh.setCompilationUnit(unit)
               val here: String = unit.source.file.nn.path
-              val offset: Int = spot.offset
-
               val tree: tpd.Tree = unit.tpdTree
 
               method match
@@ -917,6 +914,12 @@ extends TypeLoop.Typist:
                 case Workspace.highlight =>
                   if masked then Payloads.marks(pyrocosm.Marks(Nil))
                   else Payloads.marks(Inquiry.marks(tree, offset))
+
+                // Nothing is known of what may be written within a mask, until its text is
+                // typed in its place (§4.4): more typing may find what is not here.
+                case Workspace.completion =>
+                  if !masked then Payloads.candidates(Inquiry.candidates(offset))
+                  else Payloads.candidates(pyrocosm.Candidates(offset, offset, true, Nil))
 
                 case _ =>
                   val typal: Boolean = method == Workspace.typeDefinition

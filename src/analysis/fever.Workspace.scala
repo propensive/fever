@@ -54,13 +54,18 @@ object Workspace:
   val tokens: Text = t"textDocument/semanticTokens/full"
   val ranged: Text = t"textDocument/semanticTokens/range"
 
-  // The methods a typed text answers, which are asked about a name at an offset of it.
+  // The methods a typed text answers, which are asked about an offset of it: about the name
+  // there, or what may be written there.
   val hover: Text = t"textDocument/hover"
   val definition: Text = t"textDocument/definition"
   val declaration: Text = t"textDocument/declaration"
   val typeDefinition: Text = t"textDocument/typeDefinition"
   val highlight: Text = t"textDocument/documentHighlight"
-  val inquiries: List[Text] = List(hover, definition, declaration, typeDefinition, highlight)
+  val completion: Text = t"textDocument/completion"
+
+  val inquiries: List[Text] =
+    List(hover, definition, declaration, typeDefinition, highlight, completion)
+
   val methods: List[Text] = List(symbols, folds, selections, tokens, ranged) + inquiries
 
   // What an editor is told to ask for again (the master design, §4.4).
@@ -270,13 +275,18 @@ final class Workspace private
     else
       val unread: Made = Made.Refusal(Workspace.unknown, t"the query is no offset")
 
-      asked.query.let(Payloads.spot(_)).lay(unread): spot =>
+      val offset: Optional[Int] =
+        if asked.method == Workspace.completion
+        then asked.query.let(Payloads.prompt(_)).let(_.offset)
+        else asked.query.let(Payloads.spot(_)).let(_.offset)
+
+      offset.lay(unread): offset =>
         typing.lay(untyped): typing =>
           documents.revision(document).lay(untyped): revision =>
             if revision.version != version
             then Made.Refusal(Workspace.stale, t"the text is no longer what was typed")
             else
-              typing.inquire(document, revision, asked.method, spot).lay(untyped): payload =>
+              typing.inquire(document, revision, asked.method, offset).lay(untyped): payload =>
                 Made.Answer(payload)
 
   private def say(request: Text, version: Int, made: Made): Unit = made match

@@ -38,8 +38,8 @@ import scala.util.control.NonFatal
 import dotty.tools.dotc.ast.tpd
 import dotty.tools.dotc.core.*, Contexts.Context, NameOps.*
 import dotty.tools.dotc.core.Symbols.{NoSymbol, Symbol}
-import dotty.tools.dotc.interactive.Interactive as Navigation
-import dotty.tools.dotc.util.Spans
+import dotty.tools.dotc.interactive.{Completion, Interactive as Navigation}
+import dotty.tools.dotc.util.{SourcePosition, Spans}
 
 import soundness.*
 
@@ -59,6 +59,12 @@ import providers.soundnessProvider
 // method, or is a parameter, has none, and is known by its name. A definition at the top of a
 // source is addressed as its package's. An object's class is its object.
 //
+// **What may be written** at an offset is the compiler's own answer (`Completion`), from the
+// tree as it was typed: what is in scope, or the members of what is before the dot, with the
+// extensions and conversions which apply. Each is a candidate and a subject, so that another
+// tool may say more of it; several declarations of one name are one candidate, which is the
+// first of them. They are in the order of their labels, which is all the rank there is yet.
+//
 // **Which declaration** of several of a name is a short hash of its erased signature, in
 // the form degustation writes from TASTy (`Erasure.signature`): the erased types of its
 // parameters, a number for each clause of type parameters, and its erased result, after its
@@ -76,10 +82,14 @@ object Inquiry:
   // The basis of a place in another source: a version of a buffer, or a text's digest.
   case class Basis(version: Optional[Int] = Unset, digest: Optional[Text] = Unset)
 
-  // An object and its class are one thing to whoever reads the source.
+  // An object and its class are one thing to whoever reads the source; and what stands for
+  // a class where it is applied as if it had a companion is the class.
   private def proper(symbol: Symbol)(using Context): Symbol =
-    if symbol.exists && symbol.is(Flags.ModuleClass) && symbol.sourceModule.exists
-    then symbol.sourceModule
+    def proxy: Boolean = symbol.isAllOf(Flags.ConstructorProxyModule)
+
+    if !symbol.exists then symbol
+    else if proxy && symbol.companionClass.exists then symbol.companionClass
+    else if symbol.is(Flags.ModuleClass) && symbol.sourceModule.exists then symbol.sourceModule
     else symbol
 
   def named(root: tpd.Tree, offset: Int)(using Context): Optional[Named] =
@@ -347,3 +357,55 @@ object Inquiry:
       traverser.traverse(root)
       val sorted: scala.List[pyrocosm.Mark] = found.toList.distinct.sortBy(_.start)
       pyrocosm.Marks(List.from(sorted))
+
+  private def deprecated(symbol: Symbol)(using Context): Boolean =
+    try symbol.isDeprecated catch case NonFatal(error) => false
+
+  // What may be written at an offset: the extent it replaces, which is what has been typed
+  // of a name there, and each candidate.
+  def candidates(offset: Int)(using context: Context): pyrocosm.Candidates =
+    val position: SourcePosition =
+      SourcePosition(context.compilationUnit.source, Spans.Span(offset))
+
+    val (start, found) = Completion.completions(position)
+    val ordered: scala.List[Completion] = found.sortBy(_.label)
+    val subjects: ArrayBuffer[pyrocosm.Subject] = ArrayBuffer()
+    val candidates: ArrayBuffer[pyrocosm.Candidate] = ArrayBuffer()
+
+    ordered.foreach: completion =>
+      val ordinal: Int = candidates.length
+      val first: Symbol = if completion.symbols.isEmpty then NoSymbol else completion.symbols.head
+      val symbol: Symbol = proper(first)
+      val single: Boolean = completion.symbols.length == 1
+      val key: Optional[Text] = if symbol.exists then Inquiry.key(symbol) else Unset
+      val overload: Optional[Text] = if single then Inquiry.overload(symbol) else Unset
+      val sort: pyrocosm.Sort = if symbol.exists then Inquiry.sort(symbol) else pyrocosm.Sort.Val
+
+      if symbol.exists then
+        subjects +=
+          pyrocosm.Subject
+            ( ordinal  = ordinal,
+              sort     = sort,
+              role     = pyrocosm.Role.Use,
+              key      = key,
+              overload = overload,
+              name     = if key.present then Unset else name(symbol) )
+
+      candidates +=
+        pyrocosm.Candidate
+          ( label      = completion.label.tt,
+            sort       = sort,
+            insert     = completion.label.tt,
+            rank       = ordinal,
+            ordinal    = if symbol.exists then ordinal else Unset,
+            signature  = completion.description.tt,
+            key        = key,
+            overload   = overload,
+            deprecated = symbol.exists && deprecated(symbol) )
+
+    pyrocosm.Candidates
+      ( start      = start.min(offset),
+        end        = offset,
+        partial    = false,
+        candidates = List.from(candidates),
+        subjects   = List.from(subjects) )

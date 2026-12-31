@@ -195,6 +195,14 @@ object Typing:
   val residue: Long = 256L
   val budget: Long = (java.lang.Runtime.getRuntime.nn.maxMemory/8L/residue).max(500000L)
 
+  // What is asked of a driver leaves something too, which nothing in the compiler lets go
+  // of while the driver lives: what may be written, some 30 KB each time it is asked for;
+  // and a mask's text typed in its place, some 100 KB more (`promptSoak`, of a source of
+  // 200,000 characters, each place asked of a hundred times). Each is counted against the
+  // budget as the trees which would leave as much.
+  val prompted: Long = 30L*1024L/residue
+  val placed: Long = 100L*1024L/residue
+
   // The compiler keeps, in the base of a context, the header of every source a position has
   // been asked of, and so the source, until a run begins there (`Parsing`): and no run does
   // in the base the driver parses in. It keeps the map to its own package, so it is reached
@@ -1367,6 +1375,9 @@ extends TypeLoop.Typist:
                 else
                   try Inquiry.apart(tree, draft.written, mask)
                   catch case NonFatal(error) => Unset
+
+              if apart.present then spent.addAndGet(Typing.placed)
+              if method == Workspace.completion then spent.addAndGet(Typing.prompted)
 
               method match
                 case Workspace.hover =>

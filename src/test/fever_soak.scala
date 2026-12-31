@@ -404,7 +404,9 @@ def carrySoak(arguments: String*): Unit =
 // text that does not parse; what may be written after the dot is asked for at once, as an
 // editor asks with the key, and then again of the same text, which is answered without a
 // run; and the name is put back. It says how long each took, and how many were answered
-// with the name which was taken away among what may be written.
+// with the name which was taken away among what may be written; and what the heap held
+// before and after, which is to show whether a text typed in its place leaves anything:
+// `FEVER_SOAK_AGAIN` is how many times each is asked again, once if it is not given.
 @main
 def promptSoak(arguments: String*): Unit =
   val out = java.lang.System.out.nn
@@ -461,9 +463,22 @@ def promptSoak(arguments: String*): Unit =
           val labels: scala.List[String] = candidates.candidates.stdlib.map(_.label.s)
           (labels.length, labels.contains(wanted), took, t"")
 
+    def heap(): Long =
+      java.lang.System.gc()
+      Thread.sleep(200L)
+      val runtime = java.lang.Runtime.getRuntime.nn
+      (runtime.totalMemory - runtime.freeMemory)/(1024L*1024L)
+
+    val repeats: Int =
+      Optional(java.lang.System.getenv("FEVER_SOAK_AGAIN")).lay(1)(Integer.parseInt(_))
+
     workspace.open(file.tt, text.tt, 1)
     val opened = prompted("first", 0, "")
-    out.println(s"${text.length} characters; ${opened(2)/ms} ms to its first typing")
+    val before: Long = heap()
+
+    out.println:
+      s"${text.length} characters; ${opened(2)/ms} ms to its first typing; the heap holds " +
+        s"$before MB"
 
     // Where a member is named after a dot, on a line which is within a body and has neither
     // a string nor a comment: the offset after the dot, and the name.
@@ -496,11 +511,21 @@ def promptSoak(arguments: String*): Unit =
     var empty: Int = 0
     val refusals: ArrayBuffer[String] = ArrayBuffer()
 
+    // `FEVER_SOAK_PLAIN` has the name left where it is, so that the text parses and has no
+    // mask: which is to tell what a text typed in its place leaves from what any answer does.
+    val plain: Boolean = java.lang.System.getenv("FEVER_SOAK_PLAIN") != null
+
     chosen.take(rounds).foreach: (offset, name) =>
       version += 1
-      workspace.change(file.tt, version, List(Edit(offset, offset + name.length, t"")))
+      val taken: Text = if plain then name.tt else t""
+      workspace.change(file.tt, version, List(Edit(offset, offset + name.length, taken)))
       val keyed = prompted(s"k$version", offset, name)
-      val again = prompted(s"a$version", offset, name)
+      var again = prompted(s"a$version", offset, name)
+      var asked: Int = 1
+
+      while asked < repeats do
+        again = prompted(s"a$version.$asked", offset, name)
+        asked += 1
 
       if keyed(3) == t"" then
         answered += 1
@@ -513,7 +538,8 @@ def promptSoak(arguments: String*): Unit =
         refusals += s"line $line, after the dot before `$name`: ${keyed(3).s}"
 
       version += 1
-      workspace.change(file.tt, version, List(Edit(offset, offset, name.tt)))
+      val back: Text = if plain then t"" else name.tt
+      workspace.change(file.tt, version, List(Edit(offset, offset, back)))
       while !workspace.idle do Thread.sleep(10L)
 
     def at(times: ArrayBuffer[Long], part: Double): Long =
@@ -533,6 +559,12 @@ def promptSoak(arguments: String*): Unit =
         s"ten, ${at(second, 1.0)} µs at the most"
 
     refusals.foreach: refusal => out.println(s"    not answered: $refusal")
+    while !workspace.idle do Thread.sleep(10L)
+
+    out.println:
+      s"the heap holds ${heap()} MB, in ${workspace.drivers} drivers; each was asked again " +
+        s"$repeats times"
+
     workspace.shut()
     java.lang.System.exit(0)
 

@@ -35,12 +35,15 @@ package fever
 import scala.collection.mutable.ArrayBuffer
 import scala.util.control.NonFatal
 
-import dotty.tools.dotc.ast.{tpd, untpd}
+import dotty.tools.dotc.CompilationUnit
+import dotty.tools.dotc.ast.{NavigateAST, tpd, untpd}
 import dotty.tools.dotc.core.*, Contexts.Context, NameOps.*
 import dotty.tools.dotc.core.Symbols.{NoSymbol, Symbol}
 import dotty.tools.dotc.interactive.{Completion, Interactive as Navigation}
+import dotty.tools.dotc.parsing.Parsers
 import dotty.tools.dotc.printing.RefinedPrinter
-import dotty.tools.dotc.util.{Signatures, SourcePosition, Spans}
+import dotty.tools.dotc.reporting.StoreReporter
+import dotty.tools.dotc.util.{Signatures, SourceFile, SourcePosition, Spans}
 
 import soundness.*
 
@@ -412,7 +415,7 @@ object Inquiry:
 
       extents.let: (whole, naming) =>
         val start: Int = naming.start
-        val end: Int = (start + wanted.length).min(source.content().length)
+        val end: Int = (start + wanted.length).min(source.length)
 
         val outer: Extent =
           if whole.start <= start && whole.end >= end then Extent(whole.start, whole.end)
@@ -570,16 +573,16 @@ object Inquiry:
   // the tree, the innermost first: after a dot, and where a type or a pattern is, no word
   // is offered; nor at the top of a source, or where the text does not parse, of which
   // there is no tree to go by.
-  private def words(path: scala.List[tpd.Tree], offset: Int, start: Int)(using context: Context)
+  private def words(path: scala.List[tpd.Tree], offset: Int, start: Int, source: SourceFile)
   :   scala.List[String] =
 
-    val text: scala.Array[Char] = context.compilationUnit.source.content()
+    val text: String = source.textContent
     val begun: Boolean = start >= 0 && start < offset && offset <= text.length
-    val written: String = if begun then String(text, start, offset - start) else ""
+    val written: String = if begun then text.substring(start, offset).nn else ""
 
     def spaced(from: Int): Boolean =
       var index: Int = from
-      while index < start && java.lang.Character.isWhitespace(text(index)) do index += 1
+      while index < start && java.lang.Character.isWhitespace(text.charAt(index)) do index += 1
       from <= start && index == start
 
     def patterned: Boolean = path.exists:
@@ -606,12 +609,13 @@ object Inquiry:
       def stated: scala.List[String] = declaring.filter(_ != "case") ::: expressing
 
       rest.headOption match
-        case Some(tree: tpd.Block)    => standing(rest.tail, true)
-        case Some(tree: tpd.Template) => declaring ::: belonging ::: expressing
-        case Some(tree: tpd.CaseDef)  => declaring ::: expressing
-        case Some(tree: tpd.DefDef)   => stated
-        case Some(tree: tpd.ValDef)   => stated
-        case _                        => if block then stated else expressing
+        case Some(tree: tpd.Block)      => standing(rest.tail, true)
+        case Some(tree: tpd.Template)   => declaring ::: belonging ::: expressing
+        case Some(tree: tpd.PackageDef) => (declaring ::: belonging).filter(_ != "override")
+        case Some(tree: tpd.CaseDef)    => declaring ::: expressing
+        case Some(tree: tpd.DefDef)     => stated
+        case Some(tree: tpd.ValDef)     => stated
+        case _                          => if block then stated else expressing
 
     val offered: scala.List[String] =
       if !begun || patterned then scala.Nil else path.headOption match
@@ -628,20 +632,201 @@ object Inquiry:
 
     offered.filter: word => word.startsWith(written) && word != written
 
-  // What may be written at an offset: the extent it replaces, which is what has been typed
-  // of a name there, and each candidate: the names, and the words of the language, which
-  // are as near as what the class declares.
-  def candidates(offset: Int, tag: Text)(using context: Context): Offer =
-    val position: SourcePosition =
-      SourcePosition(context.compilationUnit.source, Spans.Span(offset))
+  // What the compiler finds may be written at an offset of the document as it was typed:
+  // the trees the place is within, the text, where what has been written of a name begins,
+  // and the names.
+  private def whole(offset: Int)(using context: Context)
+  :   (scala.List[tpd.Tree], SourceFile, Int, scala.List[Completion]) =
 
-    val (start, found) = Completion.completions(position)
+    val source: SourceFile = context.compilationUnit.source
+    val (start, found) = Completion.completions(SourcePosition(source, Spans.Span(offset)))
 
-    // The class of what is before the dot, if the place is after one; and the classes the
-    // place is within, the innermost first.
     val path: scala.List[tpd.Tree] =
       try Navigation.pathTo(context.compilationUnit.tpdTree, Spans.Span(offset))
       catch case NonFatal(error) => scala.Nil
+
+    (path, source, start, found)
+
+  // What is within a mask, typed apart from the rest (doc/lsp.md §4.4): its tree, as the
+  // parser has it and as it is typed, whose offsets are the document's; the trees of the
+  // document the mask is within, the innermost first; the text as it is written, which the
+  // compiler was not given; and the context it was typed in.
+  class Apart
+    ( val root:    tpd.Tree,
+      val parsed:  untpd.Tree,
+      val outer:   scala.List[tpd.Tree],
+      val source:  SourceFile,
+      val context: Context )
+
+  // The text of a mask is parsed by itself, with whatever the parser makes of it, and typed
+  // in place: in the context the document's tree gives where the mask is, against the type
+  // the mask stands for, if it stands for one. Nothing of it is kept by the compiler: what
+  // it defines is local to it, whatever it is written among, and what the typer says of it
+  // is not said. `root` is the document's tree, which was typed of the text with its masks
+  // filled, and `written` the text as it is. Nothing, if the parser makes nothing of it.
+  def apart(root: tpd.Tree, written: Text, mask: Masks.Mask)(using context: Context)
+  :   Optional[Apart] =
+
+    val text: String = written.s
+    val filled: String = context.compilationUnit.source.textContent
+    val limit: Int = mask.extent.end.min(text.length)
+    var first: Int = mask.extent.start
+    while first < limit && java.lang.Character.isWhitespace(text.charAt(first)) do first += 1
+
+    // How far the line an offset is on is indented.
+    def indent(offset: Int): Int =
+      val start: Int = text.lastIndexOf('\n', offset - 1) + 1
+      var index: Int = start
+      def blank: Boolean = text.charAt(index) == ' ' || text.charAt(index) == '\t'
+      while index < text.length && blank do index += 1
+      index - start
+
+    def inside(tree: tpd.Tree): Boolean =
+      tree.span.exists && tree.span.start >= mask.extent.start && tree.span.end <= mask.extent.end
+
+    // The trees a mask is within, where something stands for it: those about what stands.
+    def stood: (Optional[tpd.Tree], scala.List[tpd.Tree]) =
+      val path: scala.List[tpd.Tree] = Navigation.pathTo(root, Spans.Span(mask.extent.start))
+      val standing: scala.List[tpd.Tree] = path.takeWhile(inside(_))
+      (Optional(standing.lastOption.orNull), path.drop(standing.length))
+
+    // And where nothing does, since a mask of whole statements is filled with nothing: it
+    // is within the innermost thing before it which is indented less than it is, and
+    // within that thing's block, if it is in line with one.
+    def lain: scala.List[tpd.Tree] =
+      var before: Int = mask.extent.start.min(filled.length) - 1
+      while before >= 0 && java.lang.Character.isWhitespace(filled.charAt(before)) do before -= 1
+      val chain: scala.List[tpd.Tree] = Navigation.pathTo(root, Spans.Span(before.max(0)))
+      val depth: Int = indent(first)
+
+      val index: Int = chain.indexWhere: tree =>
+        tree.span.exists && !inside(tree) && indent(tree.span.start) < depth
+
+      def packaged: scala.List[tpd.Tree] = chain.dropWhile:
+        case tree: tpd.PackageDef => false
+        case _                    => true
+
+      val about: scala.List[tpd.Tree] = if index < 0 then packaged else chain.drop(index)
+      def level(tree: tpd.Tree): Boolean = tree.span.exists && indent(tree.span.start) == depth
+
+      val block: Optional[tpd.Tree] = about.headOption match
+        case Some(tree: tpd.TypeDef) =>
+          tree.rhs match
+            case template: tpd.Template => template
+            case _                      => Unset
+
+        case Some(tree: tpd.ValOrDefDef) =>
+          tree.rhs match
+            case block: tpd.Block if level(block) => block
+            case _                                => Unset
+
+        case _ =>
+          Unset
+
+      val aligned: Optional[tpd.Tree] = if index <= 0 then Unset else chain(index - 1) match
+        case block: tpd.Block if level(block) => block
+        case _                                => Unset
+
+      aligned.or(block).lay(about)(_ :: about)
+
+    val (standing, outer) = if mask.named then stood else (Unset, lain)
+    val source: SourceFile = SourceFile.virtual(context.compilationUnit.source.file.nn.path, text)
+    val unit: CompilationUnit = CompilationUnit(source, false)
+
+    // The parser is begun where the mask's text begins, and ends where the mask does: as
+    // the members of a class, as what a package holds, or as the statements of a block,
+    // by what the mask lies in.
+    // A name alone is nothing a package may hold, and is read as a statement is, so that
+    // what it may be the beginning of can be said.
+    val parsed: scala.List[untpd.Tree] =
+      given parsing: Context =
+        context.fresh.setReporter(StoreReporter(null)).setCompilationUnit(unit)
+
+      def parser: Parsers.Parser = Parsers.Parser(source, first, limit)
+
+      outer.headOption match
+        case Some(tree: tpd.Template) if !mask.named =>
+          parser.templateStatSeq()(1)
+
+        case Some(tree: tpd.PackageDef) if !mask.named =>
+          val held: scala.List[untpd.Tree] = parser.topStatSeq()
+          if held.isEmpty then parser.blockStatSeq() else held
+
+        case _ =>
+          parser.blockStatSeq()
+
+    if first >= limit || parsed.isEmpty then Unset else
+      val closing: Boolean = !parsed.last.isDef && parsed.last.match
+        case tree: untpd.ImportOrExport => false
+        case _                          => true
+
+      val block: untpd.Tree =
+        given parsing: Context = context.fresh.setCompilationUnit(unit)
+
+        val made: untpd.Tree =
+          if closing then untpd.Block(parsed.init, parsed.last)
+          else untpd.Block(parsed, untpd.EmptyTree)
+
+        made.withSpan(Spans.Span(first, limit))
+
+      // The type which is wanted of it: the declared type of the definition whose whole
+      // body it is, or the type which was carried for it.
+      val wanted: Types.Type = standing.lay(Types.WildcardType: Types.Type): standing =>
+        outer.headOption match
+          case Some(tree: tpd.ValOrDefDef) if tree.rhs eq standing =>
+            tree.tpt.tpe
+
+          case _ =>
+            standing match
+              case typed: tpd.Typed => typed.tpt.tpe
+              case _                => Types.WildcardType
+
+      val around: Context = Navigation.contextOfPath(standing.or(tpd.EmptyTree) :: outer)
+
+      // What it defines is entered where the context's owner says, which is into a class if
+      // that is a class: so it is typed as something local, of an owner which is none.
+      val owner: Symbol =
+        if around.owner.isClass then Symbols.newLocalDummy(around.owner)(using around)
+        else around.owner
+
+      val typing: Context =
+        around.fresh.setOwner(owner).setNewScope.setNewTyperState().setFreshGADTBounds
+        . setReporter(StoreReporter(null)).setSource(source).withPhase(Phases.typerPhase)
+
+      val typed: tpd.Tree = typing.typer.typedExpr(block, wanted)(using typing)
+      Apart(typed, block, standing.lay(outer)(_ :: outer), source, typing)
+
+  // What may be written at an offset: the extent it replaces, which is what has been typed
+  // of a name there, and each candidate: the names, and the words of the language, which
+  // are as near as what the class declares.
+  def candidates(offset: Int, tag: Text, apart: Optional[Apart] = Unset)(using context: Context)
+  :   Offer =
+
+    val span: Spans.Span = Spans.Span(offset)
+
+    // The trees the place is within, the innermost first, and what the compiler finds may
+    // be written there: of the document's own tree, or, within a mask, of the mask's text
+    // typed apart, which the trees about the mask go on from.
+    val (path, source, start, found) = apart.lay(whole(offset)): apart =>
+      val position: SourcePosition = SourcePosition(apart.source, span)
+      val inner: scala.List[tpd.Tree] = Navigation.pathTo(apart.root, span)(using apart.context)
+      val typed: scala.List[tpd.Tree] = inner ::: apart.outer
+
+      val untyped: scala.List[untpd.Tree] =
+        NavigateAST.pathTo(span, scala.List(apart.parsed), true)(using apart.context).collect:
+          case tree: untpd.Tree => tree
+
+      val within: Context =
+        Navigation.contextOfPath(inner)(using apart.context).withPhase(Phases.typerPhase)
+
+      val mode = Completion.completionMode(untyped, position)
+      val prefix: String = Completion.completionPrefix(untyped, position)(using within)
+
+      val raw =
+        Completion.rawCompletions(position, mode, prefix, typed, untyped)(using within)
+
+      val (start, found) = Completion.postProcessCompletions(untyped, raw, prefix)(using within)
+      (typed, apart.source, start, found)
 
     val receiver: Optional[Symbol] = path.headOption match
       case Some(tree: tpd.Select) =>
@@ -664,7 +849,8 @@ object Inquiry:
       (near(completion), completion.label, completion)
 
     val worded: scala.List[(Int, String, Optional[Completion])] =
-      try words(path, offset, start).map((1, _, Unset)) catch case NonFatal(error) => scala.Nil
+      try words(path, offset, start, source).map((1, _, Unset))
+      catch case NonFatal(error) => scala.Nil
 
     val ordered: scala.List[(Int, String, Optional[Completion])] =
       (named ::: worded).sortBy: (near, label, completion) => (near, label, completion.present)
@@ -752,7 +938,7 @@ object Inquiry:
   // package clause; or else before its first statement, and the lines of comment directly
   // above that, which go with it. Nothing, if there is no line there to begin.
   def importing(root: tpd.Tree)(using context: Context): Optional[Int] =
-    val text: String = String(context.compilationUnit.source.content())
+    val text: String = context.compilationUnit.source.textContent
 
     def after(offset: Int): Optional[Int] =
       val end: Int = text.indexOf('\n', offset)
@@ -825,7 +1011,7 @@ object Inquiry:
 
     val found: ArrayBuffer[pyrocosm.Inlay] = ArrayBuffer()
     val source = context.compilationUnit.source
-    val text = source.content()
+    val text: String = source.textContent
 
     def hidden(from: Int, to: Int): Boolean =
       masks.stdlib.exists: (start, end) => from <= end && start <= to
@@ -885,7 +1071,7 @@ object Inquiry:
       val name: String = tree.symbol.name.decode.toString
 
       span.exists && !span.isZeroExtent && span.end <= text.length &&
-        String(text, span.start, span.end - span.start).replace("`", "") == name
+        text.substring(span.start, span.end).nn.replace("`", "") == name
 
     // A type which is not written has a place and no length.
     def inferred(tree: tpd.ValOrDefDef): Boolean =
@@ -919,18 +1105,19 @@ object Inquiry:
 
     def after(offset: Int): Int =
       var index: Int = offset
-      while index < text.length && java.lang.Character.isWhitespace(text(index)) do index += 1
+      def blank: Boolean = java.lang.Character.isWhitespace(text.charAt(index))
+      while index < text.length && blank do index += 1
       index
 
     // Whether an argument is named where it is written: it follows `=`, which is not the
     // end of an operator.
     def named(offset: Int): Boolean =
       var index: Int = offset - 1
-      while index >= 0 && java.lang.Character.isWhitespace(text(index)) do index -= 1
+      while index >= 0 && java.lang.Character.isWhitespace(text.charAt(index)) do index -= 1
 
-      index > 0 && text(index) == '=' &&
-        (java.lang.Character.isJavaIdentifierPart(text(index - 1)) ||
-          java.lang.Character.isWhitespace(text(index - 1)) || text(index - 1) == '`')
+      index > 0 && text.charAt(index) == '=' &&
+        (java.lang.Character.isJavaIdentifierPart(text.charAt(index - 1)) ||
+          java.lang.Character.isWhitespace(text.charAt(index - 1)) || text.charAt(index - 1) == '`')
 
     // An argument which says no more than the parameter's name would: it is named, or is
     // a name which is the parameter's.
@@ -943,8 +1130,8 @@ object Inquiry:
     // arguments, or the comma which ends another.
     def placed(offset: Int): Boolean =
       var index: Int = offset - 1
-      while index >= 0 && java.lang.Character.isWhitespace(text(index)) do index -= 1
-      index >= 0 && (text(index) == '(' || text(index) == ',')
+      while index >= 0 && java.lang.Character.isWhitespace(text.charAt(index)) do index -= 1
+      index >= 0 && (text.charAt(index) == '(' || text.charAt(index) == ',')
 
     def parameters(tree: tpd.Apply): Unit =
       val method: Symbol = tree.fun.symbol
@@ -952,7 +1139,7 @@ object Inquiry:
 
       val plain: Boolean =
         written(tree) && written(tree.fun) && method.exists && !method.is(Flags.JavaDefined) &&
-          after(begun) < text.length && text(after(begun)) == '('
+          after(begun) < text.length && text.charAt(after(begun)) == '('
 
       if plain then tree.fun.tpe.widen match
         case kind: Types.MethodType =>

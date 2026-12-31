@@ -79,6 +79,10 @@ object Workspace:
   val methods: List[Text] =
     List(symbols, folds, selections, tokens, ranged) + inquiries + List(resolve)
 
+  // How long the typer waits for the parse of the text it is to type, in milliseconds: a
+  // parse is some tens of them for the largest source, and a few times that with masks.
+  val patience: Long = 2000L
+
   // What an editor is told to ask for again (the master design, §4.4).
   val colouring: Text = t"tokens"
 
@@ -185,6 +189,9 @@ final class Workspace private
   private object host extends Typing.Host:
     def file(document: Text): Text = Optional(files.get(document)).or(document)
     def parsed(document: Text): Optional[Parsed] = documents.parsed(document)
+
+    override def awaited(document: Text, version: Int): Optional[Parsed] =
+      documents.awaited(document, version, Workspace.patience)
 
     override def unsound(): List[Text] =
       val found: scala.collection.mutable.ArrayBuffer[Text] =

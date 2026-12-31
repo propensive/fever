@@ -193,7 +193,7 @@ object Colours:
   def syntactic(source: SourceFile, tree: untpd.Tree)(using Contexts.Context)
   :   Optional[Array[Int]^{}] =
 
-    try placed(SourceCode.tokenized(source, tree), String(source.content()))
+    try placed(SourceCode.tokenized(source, tree), source.textContent)
     catch case NonFatal(error) => Unset
 
   // The typed tier: the same tokens, and of each name what the typed tree says it is. The
@@ -201,7 +201,7 @@ object Colours:
   def typed(source: SourceFile, untyped: untpd.Tree, typed: tpd.Tree)(using Contexts.Context)
   :   Optional[Array[Int]^{}] =
 
-    try placed(SourceCode.typechecked(source, untyped, typed), String(source.content()))
+    try placed(SourceCode.typechecked(source, untyped, typed), source.textContent)
     catch case NonFatal(error) => Unset
 
   // Tokens once pieces of the text have changed their length, the earliest change first: a

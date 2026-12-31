@@ -3542,6 +3542,124 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == (t"i4", t"def twice(n: Int): Int"))
 
+      // A document one expression of which is written anew, and no longer parses: what is
+      // asked of a place within it is asked of the mask's text, typed in its place.
+      val sound: Text =
+        t"package p\n\nobject X:\n  val items = scala.List(1, 2, 3)\n\n" +
+          t"  def total(scale: Int): Int =\n    val doubled = items.map(_*scale)\n" +
+          t"    doubled.size\n\n  val rest = B.twice(4)\n"
+
+      def swapped(to: Text): Text = sound.s.replace("doubled.size", to.s).nn.tt
+
+      def turned(version: Int, before: Text, after: Text): Boolean =
+        workspace.change(file(t"X"), version, List(Edit(0, before.length, after)))
+
+      def queried(id: Text, method: Text, query: Data, version: Int): Said =
+        workspace.ask(id, file(t"X"), method, query, version)
+
+        Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+        . or((t"nothing answered", 0, Unset))
+
+      def offered(id: Text, offset: Int, version: Int)
+      :   (List[Text], Optional[pyrocosm.Candidates]) =
+
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(offset))
+        val said: Said = queried(id, Workspace.completion, query, version)
+        val candidates = said(2).let(pyrocosm.Counsels.candidates(_))
+
+        val shown: List[Text] = candidates.lay(List(said(0))): said =>
+          said.candidates.map: candidate =>
+            t"${candidate.label} ${pyrocosm.Counsels.word(candidate.sort)}"
+
+        (shown, candidates)
+
+      val dotted: Text = swapped(t"doubled.")
+
+      test(m"after a dot which nothing follows, what the thing before it has may be written"):
+        workspace.open(file(t"X"), sound, 1, group = t"otter")
+        offered(t"m0", sound.s.indexOf("doubled.size") + 8, 1)
+        turned(2, sound, dotted)
+        val (shown, said) = offered(t"m1", dotted.s.indexOf("doubled.\n") + 8, 2)
+
+        val receiver: Optional[Text] = said.let: said =>
+          said.receiver.let: ordinal =>
+            said.subjects.filter(_.ordinal == ordinal).map(_.key.or(t"")).stdlib.mkString.tt
+
+        (shown.has(t"size def"), shown.has(t"map def"), receiver, said.let(_.partial))
+
+      . assert(_ == (true, true, t"scala.collection.immutable.List", false))
+
+      val begun: Text = swapped(t"doubled.map(sc")
+
+      test(m"what is local where the mask is, is in scope within it"):
+        turned(3, dotted, begun)
+        val (shown, said) = offered(t"m2", begun.s.indexOf("map(sc") + 6, 3)
+        shown.has(t"scale parameter")
+
+      . assert(_ == true)
+
+      val worded: Text = swapped(t"doubled ma")
+
+      test(m"a word may be written where the text does not parse"):
+        turned(4, begun, worded)
+        val (shown, said) = offered(t"m3", worded.s.indexOf("doubled ma") + 10, 4)
+        shown.filter(_.s.endsWith(" keyword"))
+
+      . assert(_ == List(t"match keyword"))
+
+      val chained: Text = swapped(t"doubled.map(_ + scale).")
+
+      test(m"what is asked about a name within a mask is asked of the mask's text"):
+        turned(5, worded, chained)
+        val spot: Int = chained.s.indexOf("_ + scale") + 5
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Spot(spot))
+        val hover = queried(t"m4", Workspace.hover, query, 5)(2).let(pyrocosm.Counsels.hover(_))
+        val name: Int = chained.s.indexOf("doubled.map") + 2
+        val named: Data = pyrocosm.Counsels.payload(pyrocosm.Spot(name))
+        val said: Said = queried(t"m5", Workspace.definition, named, 5)
+
+        val sites: List[Text] = said(2).let(pyrocosm.Counsels.sites(_)).lay(Nil): said =>
+          said.sites.map: site =>
+            t"${word(chained, site.nameStart, site.nameEnd)} ${site.nameStart.or(-1).toString.tt}"
+
+        (hover.let(_.signature), hover.let(_.typed), sites)
+
+      . assert: said =>
+          val defined: Int = chained.s.indexOf("val doubled") + 4
+          said == (t"scale: Int", t"Int", List(t"doubled ${defined.toString.tt}"))
+
+      val called: Text = swapped(t"B.twice(")
+
+      test(m"and within a call which is not closed, the declarations it may be of"):
+        turned(6, chained, called)
+        val open: Int = called.s.indexOf("B.twice(\n") + 8
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Prompt(open))
+        val said: Said = queried(t"m6", Workspace.signature, query, 6)
+
+        said(2).let(pyrocosm.Counsels.alternatives(_)).lay(scala.Nil): said =>
+          said.alternatives.stdlib.map(_.label.s).sorted
+
+      . assert(_ == scala.List("twice(n: Int): Int", "twice(n: String): String"))
+
+      val membered: Text =
+        t"${sound.s.replace("  def total", "  val more = items.\n\n  def total").nn}"
+
+      test(m"a member which is being written is typed among the members it is put with"):
+        turned(7, called, membered)
+        val (shown, said) = offered(t"m7", membered.s.indexOf("items.\n") + 6, 7)
+        (shown.has(t"map def"), shown.has(t"total def"))
+
+      . assert(_ == (true, false))
+
+      val topped: Text = t"${sound}\nva\n"
+
+      test(m"and a name alone at the top of a source may be a word which begins a definition"):
+        turned(8, membered, topped)
+        val (shown, said) = offered(t"m8", topped.length - 1, 8)
+        shown.filter(_.s.endsWith(" keyword"))
+
+      . assert(_ == List(t"val keyword", t"var keyword"))
+
       val imports: Text =
         t"package p\n\nimport B.{Box, twice}\n" +
           t"import scala.collection.mutable.{ArrayBuffer as Buffer}\n\nobject C:\n" +

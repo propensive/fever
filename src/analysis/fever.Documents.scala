@@ -103,7 +103,8 @@ object Documents:
       settled:  List[Text],
       used:     Long,
       since:    Int,
-      trail:    List[Change] ):
+      trail:    List[Change],
+      hurried:  Boolean = false ):
 
     def current: Boolean = parsed.lay(false)(_.version == revision.version)
     // A request which has no parse to be answered from, or none new enough, is waiting.
@@ -119,14 +120,16 @@ object Documents:
       trail.filter(_.version > version).reverse.flatMap(_.edits)
 
     // When its parse is due: after the pause; or at once, if a request is waiting for it, or
-    // if the parse there is may be carried, which is to be tried before any pause.
-    def due: Long = if waiting || carriable then Long.MinValue else changed + took
+    // the typer is (`awaited`), or if the parse there is may be carried, which is to be
+    // tried before any pause.
+    def due: Long = if waiting || hurried || carriable then Long.MinValue else changed + took
 
 final class Documents(capacity: Int):
   import Documents.{Change, Entry, Step, most}
 
   private val lock: Mutex = Mutex()
   private val stirred: Mutex.Condition = lock.condition()
+  private val moved: Mutex.Condition = lock.condition()
   private val entries: HashMap[Text, Entry] = HashMap()
   private val ticks: Atomic.Long = Atomic(0L)
   private val ended: Atomic.Int = Atomic(0)
@@ -142,6 +145,7 @@ final class Documents(capacity: Int):
   private def put(path: Text, entry: Entry): Unit =
     entries(path) = entry
     stirred.broadcast()
+    moved.broadcast()
 
   // A document an editor has opened, with its whole text. If it was open already this is its
   // text again, which is how Fever's copy is mended when it has parted from the editor's; its
@@ -181,6 +185,7 @@ final class Documents(capacity: Int):
     val waiting = entry(path).lay(Nil): entry => entry.fresh + entry.settled
     entries.remove(path)
     stirred.broadcast()
+    moved.broadcast()
     waiting
 
   // A request about a document, to be answered on the parser's thread: from a parse of the
@@ -267,11 +272,12 @@ final class Documents(capacity: Int):
         put
           ( path,
             entry.copy
-              ( parsed = parsed,
-                took   = parsed.nanos,
-                wanted = entry.wanted && !current,
-                used   = tick(),
-                trail  = entry.trail.filter(_.version > parsed.version) ) )
+              ( parsed  = parsed,
+                took    = parsed.nanos,
+                wanted  = entry.wanted && !current,
+                used    = tick(),
+                trail   = entry.trail.filter(_.version > parsed.version),
+                hurried = entry.hurried && !current ) )
 
         if parsed.carried then spared() = spared() + 1 else made() = made() + 1
         relinquish(path)
@@ -326,8 +332,36 @@ final class Documents(capacity: Int):
 
     found
 
+  // Waits, as a thread which is not the parser's, for the parse of the text a document has,
+  // if that is `version` of it, and for no longer than `millis`: the typer's thread does,
+  // since a run which is asked for with a key begins before the key's text is parsed, and
+  // what a text which does not parse is typed with is its parse's to say (`Masks`). The
+  // parse is made at once, without its pause. Nothing, if the document has another text by
+  // then, or is closed, or its text could not be parsed at all, or the time is up.
+  def awaited(path: Text, version: Int, millis: Long): Optional[Parsed] = lock:
+    val deadline: Long = java.lang.System.nanoTime + millis*1000000L
+
+    def found: Optional[Parsed] =
+      entry(path).let(_.parsed).let: parsed => if parsed.version == version then parsed else Unset
+
+    def pending: Boolean = ended() == 0 && entry(path).lay(false): entry =>
+      entry.revision.version == version && !entry.current && entry.wanted
+
+    entry(path).let: entry =>
+      if entry.revision.version == version && !entry.current && entry.wanted && !entry.hurried
+      then put(path, entry.copy(hurried = true))
+
+    var left: Long = deadline - java.lang.System.nanoTime
+
+    while pending && left > 0L do
+      moved.await((left + 999999L)/1000000L)
+      left = deadline - java.lang.System.nanoTime
+
+    found
+
   // No more is to be done: whoever waits is released.
   def shut(): Unit = lock:
     ended() = 1
     entries.clear()
     stirred.broadcast()
+    moved.broadcast()

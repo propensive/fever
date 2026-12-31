@@ -114,6 +114,11 @@ object Typing:
     def parsed(document: Text): Optional[Parsed]
     def buffers(): List[(Text, Text)]
 
+    // The parse of a version of a document, which is waited for a while if it is not made
+    // yet and the document still has that text.
+    def awaited(document: Text, version: Int): Optional[Parsed] =
+      parsed(document).let: parsed => if parsed.version == version then parsed else Unset
+
     // The files of the open documents whose newest text is not known to parse: which are
     // not typed while that is so.
     def unsound(): List[Text] = Nil
@@ -946,9 +951,7 @@ extends TypeLoop.Typist:
     driver().lay(TypeLoop.Ending.Failed(t"the compiler refused the options")): driver =>
       val file = host.file(document)
 
-      val parsed: Optional[Parsed] =
-        host.parsed(document).let: parsed =>
-          if parsed.version == revision.version then parsed else Unset
+      val parsed: Optional[Parsed] = host.awaited(document, revision.version)
 
       val masks: List[Masks.Mask] = parsed.lay(Nil)(_.masks)
       val unsound: Boolean = parsed.lay(false)(!_.sound)
@@ -1190,8 +1193,12 @@ extends TypeLoop.Typist:
 
       val masks: List[(Int, Int)] = draft.masks.map: mask => (mask.extent.start, mask.extent.end)
 
-      val masked: Boolean = draft.masks.stdlib.exists: mask =>
+      def about(mask: Masks.Mask): Boolean =
         mask.extent.start <= offset && offset <= mask.extent.end
+
+      val mask: Optional[Masks.Mask] = Optional(draft.masks.stdlib.find(about(_)).orNull)
+
+      val masked: Boolean = mask.present
 
       if !fit then Unset else Optional(session.get).let: driver =>
         // What text the driver has of another source, and so what a place in it is of: a
@@ -1224,28 +1231,44 @@ extends TypeLoop.Typist:
               val here: String = unit.source.file.nn.path
               val tree: tpd.Tree = unit.tpdTree
 
+              // What is within a mask was not typed with the document: its text is typed
+              // now, in its place (§4.4), and what is asked of a place within it is asked
+              // of that. Nothing, if the compiler makes nothing of it.
+              val apart: Optional[Inquiry.Apart] = mask.let: mask =>
+                if method == Workspace.highlight || method == Workspace.inlay then Unset
+                else
+                  try Inquiry.apart(tree, draft.written, mask)
+                  catch case NonFatal(error) => Unset
+
               method match
                 case Workspace.hover =>
-                  if masked then Payloads.hover(pyrocosm.Hover(Nil))
-                  else Payloads.hover(Inquiry.hover(tree, offset))
+                  if !masked then Payloads.hover(Inquiry.hover(tree, offset))
+                  else Payloads.hover:
+                    apart.lay(pyrocosm.Hover(Nil)): apart =>
+                      Inquiry.hover(apart.root, offset)(using apart.context)
 
+                // Where a name within a mask is used outside it is not known of a tree
+                // which is two, and nothing is said of it.
                 case Workspace.highlight =>
                   if masked then Payloads.marks(pyrocosm.Marks(Nil))
                   else Payloads.marks(Inquiry.marks(tree, offset))
 
-                // Nothing is known of what may be written within a mask, until its text is
-                // typed in its place (§4.4): more typing may find what is not here.
+                // Where a mask's text cannot be typed, nothing is known of what may be
+                // written there: more typing may find what is not here.
                 case Workspace.completion =>
-                  if masked then Payloads.candidates(pyrocosm.Candidates(offset, offset, true, Nil))
+                  if masked && apart.absent
+                  then Payloads.candidates(pyrocosm.Candidates(offset, offset, true, Nil))
                   else
                     val tag: Text = t"$stamp.${offered.incrementAndGet().toString.tt}"
-                    val offer: Inquiry.Offer = Inquiry.candidates(offset, tag)
+                    val offer: Inquiry.Offer = Inquiry.candidates(offset, tag, apart)
                     offers.put(document, offer)
                     Payloads.candidates(offer.said)
 
                 case Workspace.signature =>
-                  if masked then Payloads.alternatives(pyrocosm.Alternatives(Nil, Nil))
-                  else Payloads.alternatives(Inquiry.alternatives(tree, offset))
+                  if !masked then Payloads.alternatives(Inquiry.alternatives(tree, offset))
+                  else Payloads.alternatives:
+                    apart.lay(pyrocosm.Alternatives(Nil, Nil)): apart =>
+                      Inquiry.alternatives(apart.root, offset)(using apart.context)
 
                 case Workspace.inlay =>
                   Payloads.inlays(Inquiry.inlays(tree, offset, until, masks))
@@ -1253,8 +1276,10 @@ extends TypeLoop.Typist:
                 case _ =>
                   val typal: Boolean = method == Workspace.typeDefinition
 
-                  if masked then Payloads.sites(pyrocosm.Sites(Nil, Nil))
-                  else Payloads.sites(Inquiry.sites(tree, offset, typal, here, others))
+                  if !masked then Payloads.sites(Inquiry.sites(tree, offset, typal, here, others))
+                  else Payloads.sites:
+                    apart.lay(pyrocosm.Sites(Nil, Nil)): apart =>
+                      Inquiry.sites(apart.root, offset, typal, here, others)(using apart.context)
         catch case NonFatal(error) => Unset
 
   // More of a candidate which was offered for a document, by its reference: which is to be

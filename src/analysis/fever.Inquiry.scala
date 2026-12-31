@@ -623,13 +623,41 @@ object Inquiry:
     // every call there is, and is shown where it is defined.
     val calls: ArrayBuffer[Spans.Span] = ArrayBuffer()
 
-    def hint(offset: Int, kind: Text, before: Boolean)(label: => String): Unit =
+    val subjects: ArrayBuffer[pyrocosm.Subject] = ArrayBuffer()
+    val ordinals: scala.collection.mutable.HashMap[Symbol, Int] = scala.collection.mutable.HashMap()
+
+    // The number of the subject a symbol is: one for each, however many hints are of it.
+    def subject(symbol: Symbol): Optional[Int] =
+      val meant: Symbol = proper(symbol)
+
+      def added: Int =
+        val key: Optional[Text] = Inquiry.key(meant)
+
+        subjects +=
+          pyrocosm.Subject
+            ( ordinal  = subjects.length,
+              sort     = sort(meant),
+              role     = pyrocosm.Role.Use,
+              key      = key,
+              overload = overload(meant),
+              name     = if key.present then Unset else name(meant) )
+
+        subjects.length - 1
+
+      if !meant.exists then Unset else ordinals.getOrElseUpdate(meant, added)
+
+    // A hint, and what it is of, if it is of one thing: a type which is not written, of the
+    // type; a parameter's name, of the method whose parameter it is; and what was given, of
+    // the given, or the first of them.
+    def hint(offset: Int, kind: Text, before: Boolean, of: => Symbol)(label: => String): Unit =
       val shown: Boolean =
         start <= offset && offset <= end && !hidden(offset, offset) &&
           calls.forall: call => call.start <= offset && offset <= call.end
 
       if shown then
-        try found += pyrocosm.Inlay(offset, label.tt, kind, before)
+        try
+          val text: Text = label.tt
+          found += pyrocosm.Inlay(offset, text, kind, before, subject(of))
         catch case NonFatal(error) => ()
 
     def written(tree: tpd.Tree): Boolean =
@@ -654,7 +682,8 @@ object Inquiry:
         !hidden(tree.span.start, tree.span.end)
 
     def typed(tree: tpd.ValOrDefDef, offset: Int): Unit =
-      hint(offset, Inquiry.typeHint, false)(": "+shown(tree.tpt.tpe))
+      def kind: Symbol = if tree.tpt.tpe.isErroneous then NoSymbol else tree.tpt.tpe.typeSymbol
+      hint(offset, Inquiry.typeHint, false, kind)(": "+shown(tree.tpt.tpe))
 
     // What an argument which was not written is: the given it refers to, or is made by.
     def giver(tree: tpd.Tree): Symbol = tree match
@@ -723,7 +752,8 @@ object Inquiry:
                 argument.span.start > begun && placed(argument.span.start) &&
                 !named(argument.span.start)
 
-            if told then hint(argument.span.start, Inquiry.parameterHint, true)(name+" = ")
+            def at: Int = argument.span.start
+            if told then hint(at, Inquiry.parameterHint, true, method)(name+" = ")
 
         case _ =>
           ()
@@ -740,6 +770,7 @@ object Inquiry:
     def givens(tree: tpd.Apply): Unit =
       if supplied(tree) && !told.containsKey(tree) then
         var clauses: scala.List[String] = scala.Nil
+        var first: Symbol = NoSymbol
         var inner: tpd.Tree = tree
         var more: Boolean = true
 
@@ -749,12 +780,14 @@ object Inquiry:
               told.put(apply, ())
               val names: scala.List[String] = apply.args.map(supply(_))
               clauses = names.mkString("(using ", ", ", ")") :: clauses
+              first = giver(apply.args.head)
               inner = apply.fun
 
             case _ =>
               more = false
 
-        if written(inner) then hint(tree.span.end, Inquiry.givenHint, false)(clauses.mkString)
+        if written(inner)
+        then hint(tree.span.end, Inquiry.givenHint, false, first)(clauses.mkString)
 
     val traverser: tpd.TreeTraverser = new tpd.TreeTraverser:
       def traverse(tree: tpd.Tree)(using Context): Unit =
@@ -790,7 +823,7 @@ object Inquiry:
     val ordered: scala.List[pyrocosm.Inlay] =
       found.toList.distinct.sortBy: inlay => (inlay.offset, !inlay.before, inlay.kind.s)
 
-    pyrocosm.Inlays(Nil, List.from(ordered))
+    pyrocosm.Inlays(List.from(subjects), List.from(ordered))
 
   // The declarations the call at an offset may be of (`signatureHelp`), which are the
   // compiler's own answer: each as it is shown, with the extent of each parameter within

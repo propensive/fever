@@ -3305,6 +3305,31 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
           said == shown
 
+      test(m"each is of something: its type, the method whose parameter it is, the given"):
+        val query: Data = pyrocosm.Counsels.payload(pyrocosm.Portion())
+        workspace.ask(t"i1s", file(t"C"), Workspace.inlay, query, 1)
+
+        Optional(outlet.answers.poll(30L, java.util.concurrent.TimeUnit.SECONDS))
+        . let(_(2)).let(pyrocosm.Counsels.inlays(_)).lay(Nil): said =>
+            val numbered: Boolean =
+              said.subjects.map(_.ordinal) == List.from(said.subjects.stdlib.indices)
+
+            val told: scala.List[Text] = said.inlays.stdlib.map: inlay =>
+              val of: Text = inlay.ordinal.lay(t"nothing"): ordinal =>
+                subject(said.subjects.stdlib(ordinal))
+
+              t"${inlay.label} of $of"
+
+            List.from(t"numbered: ${numbered.toString.tt}" :: told.distinct)
+
+      . assert: said =>
+          said ==
+            List
+              ( t"numbered: true", t": Int of class use scala.Int",
+                t"label =  of def use p.C.deep #", t"(using depth) of given use p.C.depth",
+                t": (Int, Int) of class use scala.Tuple2", t"left =  of def use p.C.pair #",
+                t"right =  of def use p.C.pair #" )
+
       test(m"only what is within the extent asked about"):
         val start: Int = place(implied, t"val both")
         val end: Int = place(implied, t"val left")

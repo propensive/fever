@@ -219,11 +219,11 @@ trait Component(dependencies: PublishModule*) extends Fork:
   def moduleDeps: Seq[PublishModule] = dependencies
   def sources = Task.Sources(moduleDir)
 
-  // Probably's plugin writes `META-INF/services/probably.Suite` into every module that contributes
-  // an entry, so each is a *fragment* of a build-wide index rather than a whole file. Mill's
-  // default assembly rules are last-one-wins, which silently truncates them. Concatenate instead,
-  // exactly as the Soundness build does. Every fragment ends with a newline, so the empty separator
-  // is correct.
+  // Probably's plugin writes `META-INF/services/probably.Suite` into every module that
+  // contributes an entry, so each is a *fragment* of a build-wide index rather than a whole file.
+  // Mill's default assembly rules are last-one-wins, which silently truncates them. Concatenate
+  // instead, exactly as the Soundness build does (`mergeRules`). Every fragment ends with a
+  // newline, so the empty separator is correct.
   override def assemblyRules = super.assemblyRules ++ Seq(
     mill.javalib.Assembly.Rule.AppendPattern("META-INF/services/.*"))
 

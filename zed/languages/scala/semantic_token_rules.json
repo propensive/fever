@@ -1,0 +1,7 @@
+[
+  { "token_type": "object", "style": ["type.class", "class", "type"] },
+  { "token_type": "opaqueType", "style": ["type"] },
+  { "token_type": "given", "style": ["variable.special", "variable"] },
+  { "token_type": "extension", "style": ["function.method", "function"] },
+  { "token_type": "constructor", "style": ["constructor", "type"] }
+]

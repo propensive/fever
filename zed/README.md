@@ -1,14 +1,22 @@
 # Fever for Zed
 
 A [Zed](https://zed.dev) extension which makes [Fever](../.github/readme.md) a language server
-for Scala. It is small: [`src/lib.rs`](src/lib.rs) tells Zed to run `fever lsp`, the `fever` it
-finds on the `PATH`, and [`extension.toml`](extension.toml) says that the server is for the
-`Scala` language.
+for Scala. [`src/lib.rs`](src/lib.rs) tells Zed to run `fever lsp`, the `fever` it finds on the
+`PATH`, and the rest is what Zed is told of the language:
 
-Fever brings no grammar. The `Scala` language, with its grammar and its highlighting, is that of
-Zed's [Scala extension](https://github.com/scalameta/metals-zed), which must be installed too.
-That extension also brings Metals, and Zed runs every server a language has unless it is told
-which to run.
+- [`extension.toml`](extension.toml) names the server, the `Scala` language it is for, and the
+  grammar, [`tree-sitter-scala`](https://github.com/tree-sitter/tree-sitter-scala).
+- [`languages/scala`](languages/scala) has the language's configuration and the queries a
+  source is coloured, outlined and indented by. They are those of Zed's
+  [Scala extension](https://github.com/scalameta/metals-zed) (0.2.5, Apache-2.0), with the
+  differences each file says. A Fever script, which has no suffix, is known by its first line.
+- [`semantic_token_rules.json`](languages/scala/semantic_token_rules.json) gives a style to
+  the kinds of token Fever has which LSP does not: an object, an opaque type, a given, an
+  extension and a constructor.
+
+So a source is coloured with this extension alone. Zed's Scala extension is not needed, and
+where it is installed as well it defines `Scala` too, and brings Metals: Zed runs every server
+a language has unless it is told which to run.
 
 ## Installing it
 
@@ -26,7 +34,8 @@ which to run.
 3. In Zed, run **`zed: install dev extension`** from the command palette, and choose this
    directory.
 
-4. In Zed's settings, say which servers Scala has. To run Fever and not Metals:
+4. In Zed's settings, say which servers Scala has, and that Fever's tokens are shown. To run
+   Fever, and not Metals if the Scala extension is installed too:
 
    ```json
    {
@@ -40,7 +49,8 @@ which to run.
    ```
 
    `semantic_tokens` is off unless it is set. `"combined"` lays Fever's tokens over the
-   grammar's highlighting, and `"full"` shows Fever's alone.
+   grammar's highlighting, and `"full"` shows Fever's alone. Until a source is typed, and in a
+   script's header, which is not Scala, the grammar's is what there is.
 
 ## What to expect
 

@@ -1,0 +1,33 @@
+# From Zed's Scala extension (scalameta/metals-zed 0.2.5, Apache-2.0), with these differences:
+# the sources are Scala's alone, and not a build tool's; a Fever script, which has no suffix,
+# is known by its first line; and nothing is said of Tailwind's language server.
+name = "Scala"
+grammar = "scala"
+path_suffixes = ["scala", "sc"]
+first_line_pattern = '^#!.*\bfever\b'
+line_comments = ["// "]
+autoclose_before = ";:.,=}])"
+tab_size = 2
+increase_indent_pattern = '(^\s*(if|while|for|try)\s*(//.*)?$|(^|[^<>=!])=\s*(//.*)?$|(:|then|else|do|yield|match|catch|finally|with|=>|\?=>)\s*(//.*)?$|^\s*extension\b.*\)\s*(//.*)?$)'
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false, not_in = [
+        "comment",
+        "string",
+    ] },
+    { start = "'", end = "'", close = true, newline = false, not_in = [
+        "comment",
+        "string",
+    ] },
+    { start = "`", end = "`", close = true, newline = false, not_in = [
+        "comment",
+        "string",
+    ] },
+    { start = "/*", end = " */", close = true, newline = false, not_in = [
+        "comment",
+        "string",
+    ] },
+]
+collapsed_placeholder = " /* ... */ "

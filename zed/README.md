@@ -5,7 +5,7 @@ for Scala. [`src/lib.rs`](src/lib.rs) tells Zed to run `fever lsp`, the `fever` 
 `PATH`, and the rest is what Zed is told of the language:
 
 - [`extension.toml`](extension.toml) names the server, the `Scala` language it is for, and the
-  grammar, [`tree-sitter-scala`](https://github.com/tree-sitter/tree-sitter-scala).
+  grammar, [`scala-grammar`](https://github.com/propensive/scala-grammar).
 - [`languages/scala`](languages/scala) has the language's configuration and the queries a
   source is coloured, outlined and indented by. They are those of Zed's
   [Scala extension](https://github.com/scalameta/metals-zed) (0.2.5, Apache-2.0), with the

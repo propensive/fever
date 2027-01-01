@@ -15,4 +15,4 @@ languages = ["Scala"]
 # brings, for a source to be coloured.
 [grammars.scala]
 repository = "https://github.com/tree-sitter/tree-sitter-scala"
-rev = "97aead18d97708190a51d4f551ea9b05b60641c9"
+rev = "f1a92e8da826ef8125bc20bd89cecd284d467195"

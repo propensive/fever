@@ -241,10 +241,14 @@ extends LspService(t"fever", release):
 
   def launcher: List[Text] = command
 
+  // Each method is answered first, for Scala; and with them Fever takes what a document is
+  // compiled with, which the front has of whoever says it (the master design, §3.6).
   def interests: List[Interest] =
+    val keys: List[Text] = List(pyrocosm.Counsels.configuration)
+
     val asked: List[Interest] =
       Workspace.methods.map: method =>
-        Interest(method, t"primary", List(Counsellor.scala), Nil, false, Counsellor.budget)
+        Interest(method, t"primary", List(Counsellor.scala), keys, false, Counsellor.budget)
 
     val published: Interest =
       Interest(Counsellor.diagnostics, t"publisher", List(Counsellor.scala), Nil, false, 0)

@@ -41,10 +41,40 @@ import dysasymptotics.linearSize
 import environments.javaBaseEnvironment
 import errorDiagnostics.stackTracesDiagnostics
 import probates.cancelProbate
-import pyrocosm.{Counsel, Counselway, Editors, Liaison}
+import pyrocosm.{Counsel, Counsels, Counselway, Editors, Interest, Liaison}
 import strategies.throwUnsafely
 import threads.platformThreads
 import workingDirectories.javaBaseWorkingDirectory
+
+// What says what a document is compiled with, as Fury is to (the master design, §3.6): a
+// tool which is asked for a document's configuration, and says the one it has for the file
+// it knows, before it answers, and of any other file that it knows nothing.
+private class Supplier(liaison: Liaison, known: Counsel.Configured):
+  def register(): Unit =
+    val saying: Interest =
+      Interest(Counsels.configuration, t"primary", List(t"scala"), Nil, false, 100)
+
+    liaison.post(Counsel.Register(t"fury", t"0.1.0", List(t"fury", t"daemon"), List(saying))).unit
+
+  private val thread: Thread = Thread(new Runnable:
+    def run(): Unit =
+      var reading: Boolean = true
+
+      while reading do liaison.receive() match
+        case Liaison.Parcel(ask: Counsel.Ask, _, _) =>
+          if ask.path != known.path then liaison.post(Counsel.Failed(ask.id, t"unknown", t"")).unit
+          else
+            liaison.post(known.copy(session = ask.session))
+            liaison.post(Counsel.Answer(ask.id, ask.version, Unset, Unset)).unit
+
+        case parcel: Liaison.Parcel =>
+          ()
+
+        case _ =>
+          reading = false)
+
+  thread.setDaemon(true)
+  thread.start()
 
 // What an editor is told unasked: each document's diagnostics, as they are published.
 private class Shown() extends Lsp.Listener:
@@ -181,7 +211,7 @@ object EditorTests extends Suite(m"Fever language server tests") uses soundness.
 
         // What Fury is to say of the document, once it is asked: its module's options and
         // classpath, and that they are ready.
-        val configured: Counsel =
+        val configured: Counsel.Configured =
           Counsel.Configured
             ( t"otter", path, scratch.toString.tt, t"example/core", t"jvm", t"scala", t"3.11.0",
               List.from(options.stdlib.drop(2)), List(AnalysisTests.library), Nil, Unset, true,
@@ -203,8 +233,13 @@ object EditorTests extends Suite(m"Fever language server tests") uses soundness.
           val tokens: Lsp.SemanticTokens = connection.semanticTokens(uri)
           val toned: (Boolean, Int) = (!tokens.data.nil, tokens.data.stdlib.length%5)
 
-          // From the typer, once the document's configuration is heard.
-          counsels.tell(t"fever", configured)
+          // From the typer, once the document's configuration is heard: whatever says
+          // configurations registers, is asked by the front for the open document's, and
+          // what it says is given to Fever.
+          val (theirs, ours) = Liaison.pair()
+          val supplier: Supplier = Supplier(theirs, configured)
+          async(counsels.attend(ours))
+          supplier.register()
 
           val faults: Optional[(Optional[Int], List[(Lsp.Range, Optional[Text], Boolean)])] =
             shown.report(false).let: (version, reports) =>

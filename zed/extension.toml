@@ -1,0 +1,13 @@
+id = "fever"
+name = "Fever"
+version = "0.1.0"
+schema_version = 1
+authors = ["Jon Pretty <jon.pretty@propensive.com>"]
+description = "Fever as the language server for Scala: what `fever lsp` answers, for Soundness code."
+repository = "https://github.com/propensive/fever"
+
+# Fever brings no grammar and no language of its own: the `Scala` language, with its grammar and
+# its queries, is the Scala extension's, and this adds a server to it.
+[language_servers.fever]
+name = "Fever"
+languages = ["Scala"]

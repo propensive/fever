@@ -55,7 +55,16 @@ alone: it is not the `serve stop` a Pyrocosm tool with a web front-end stops ser
 nor `fever hub stop`, which stops the one hub every Pyrocosm tool on the machine is linked to;
 and it leaves the daemon running, which `fever quit` stops.
 
-`compile` and `lsp` are not yet implemented.
+`fever lsp` is a language server for Scala, over its standard streams, for an editor to run. The
+server itself is in Pyrocosm's hub, which every Pyrocosm tool on the machine shares, and `fever
+lsp` carries an editor's bytes there and back; Fever's daemon answers what the hub asks of it.
+From a source's text alone it gives the outline, folding, selections, the tokens and syntax
+errors, as the text is typed; and from the typer, for a source whose configuration it knows, type
+errors, hover, definitions, where else in the source a name is used, completion, the help for a
+call's parameters and inlay hints. A script's configuration is its header's. [`zed`](../zed) is an
+extension which has Zed run it.
+
+`compile` is not yet implemented.
 
 Every failure Fever reports is named by a [bolt code](https://github.com/propensive/bolt), shown
 before its message as `↯/f.15.2.3`: Fever's codes are `↯/f.15` (its core) and `↯/f.16` (its
@@ -81,7 +90,7 @@ fever run -t hello # report a problem with the script on one line, as when piped
 fever ps           # list the resident scripts the daemon has loaded
 fever stop ./hello # unload a resident script; --all unloads every one
 fever compile      # compile Scala sources once, as scalac would (not yet implemented)
-fever lsp          # run the language server over stdio (not yet implemented)
+fever lsp          # run the language server over stdio, for an editor
 fever help         # how fever, or one of its subcommands, is used; --help and -h too
 fever install      # install tab-completions and the manpage
 fever about        # fever's version, and the daemon serving it

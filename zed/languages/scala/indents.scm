@@ -80,10 +80,6 @@
   condition: (parenthesized_expression) @start
   body: (_) @indent)
 
-(do_while_expression
-  "do" @start
-  body: (_) @indent)
-
 (for_expression
   "for" @start
   enumerators: (enumerators) @indent)

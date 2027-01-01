@@ -277,6 +277,11 @@
 (update_modifier) @keyword.modifier
 (consume_modifier) @keyword.modifier
 
+; `into[T]` is a type of the library's which stands where the modifier cannot.
+((generic_type
+  type: (type_identifier) @keyword.modifier)
+  (#eq? @keyword.modifier "into"))
+
 "uses" @keyword
 
 ; Capture checking: `T^`, `T^{a, b}`, `[C^]`, `A -> B`, `A ?-> B`, `{cap}`, `{xs.rd}`.

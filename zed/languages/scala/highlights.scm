@@ -1,5 +1,7 @@
-; From Zed's Scala extension (scalameta/metals-zed 0.2.5, Apache-2.0), as it is there but for
-; an address in its credit.
+; From Zed's Scala extension (scalameta/metals-zed 0.2.5, Apache-2.0), with these
+; differences: an address is left out of its credit; an end marker is the newer grammar's
+; node, and no longer a keyword of its own; and the modifiers and the capture-checking syntax
+; which the newer grammar reads are highlighted (the last part of this file).
 
 ; CREDITS @stumash
 
@@ -173,7 +175,6 @@
   "with"
   "given"
   "using"
-  "end"
   "implicit"
   "extension"
   "with"
@@ -264,3 +265,27 @@
 ;; Scala CLI using directives
 (using_directive_key) @parameter
 (using_directive_value) @string
+
+;; What the newer grammar reads, which Zed's Scala extension has nothing for.
+
+; `end` and what it ends: the name is then a comment's colour, by the rule above.
+(end_marker) @keyword
+
+(tracked_modifier) @keyword.modifier
+(into_modifier) @keyword.modifier
+(erased_modifier) @keyword.modifier
+(update_modifier) @keyword.modifier
+(consume_modifier) @keyword.modifier
+
+"uses" @keyword
+
+; Capture checking: `T^`, `T^{a, b}`, `[C^]`, `A -> B`, `A ?-> B`, `{cap}`, `{xs.rd}`.
+[
+  "^"
+  "->"
+  "?->"
+] @operator
+
+(capture_variable) @operator
+(capture_ref "cap" @variable.special)
+(capture_ref "rd" @keyword.modifier)

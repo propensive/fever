@@ -234,8 +234,10 @@ private def lsp()(using Cli, Resident, Monitor): Execution =
     // `Exit.Ok` is named in full, as in `stop`.
     val outcome: rudiments.Exit.Ok.type | NoLanguageServer.type =
       if pyrocosm.Editorway.launch(t"fever") then rudiments.Exit.Ok else
-        // A hub older than the language server has no door for an editor, and is not replaced
-        // while it runs; so the hub there is is named, and what starts it again from this build.
+        // A hub older than the language server has no door for an editor. It is replaced as
+        // the editor is started, unless it could not be asked to go, or another tool's took
+        // its place twice; so the hub there is is named, and what starts it again from this
+        // build.
         val hub: Text =
           pyrocosm.pyrocosm.record.lay(t"no hub is running"): record =>
             t"the hub is of Pyrocosm ${record.version}"

@@ -52,9 +52,19 @@ import threads.platformThreads
 val Fever: Tool =
   Tool
     ( t"fever",
-      prose = t"Fever is the Scala compiler service for Fury and for editors: a resident daemon " +
-        t"that compiles Scala through the lira.tool contract, one release per Scala " +
-        t"version, and runs single-file Scala scripts." )
+      prose    = t"Fever is the Scala compiler service for Fury and for editors: a resident " +
+        t"daemon that compiles Scala through the lira.tool contract, one release per Scala " +
+        t"version, and runs single-file Scala scripts.",
+      services = List(Counsel.service) )
+
+// Fever's part in the language server (doc/lsp.md §2), which every daemon of Fever runs from
+// its start: it links to the machine's hub, where the front is, and answers it. Its release is
+// the tool's own, read as `Tool#version` reads it, since the tool is made with it.
+object Counsel:
+  private def release: Text =
+    pyrocosm.Resources.text(t"META-INF/pyrocosm/fever/version").let(_.trim).or(t"unknown")
+
+  val service: Counsellor = Counsellor.daemon(release, Script.own)
 
 // Fever's own exit statuses, numbered from 32 as every tool's own are. The conditions every tool
 // has are Pyrocosm's, and Fever declares none for them: a script which does not compile ends with
@@ -64,6 +74,7 @@ object InvalidHeader extends Status(32, t"the script's header is not valid")
 object NoEntryPoint extends Status(33, t"the script defines no `main(using Runtime): Unit`")
 object ScriptFailed extends Status(34, t"the script threw an exception")
 object NotResident extends Status(35, t"the script is not resident")
+object NoLanguageServer extends Status(36, t"the machine's hub could not be reached")
 
 object ui:
   val Run = Subcommand("run", "compile a script, unless it is cached, and run it")
@@ -165,7 +176,7 @@ private def dispatch()(using Cli, Resident, Monitor, Configurator): Execution =
         case _              => misuse(t"fever <file> [arguments...]")
 
     case ui.Compile() :: _ => unimplemented(t"compile")
-    case ui.Lsp() :: _     => unimplemented(t"lsp")
+    case ui.Lsp() :: _     => lsp()
     case _                 => usage()
 
 // Runs a script with the invocation's streams, environment and directory — which the daemon's
@@ -211,6 +222,29 @@ private def script(file: Path on Local, arguments: List[Text], force: Boolean, t
 // `Stdio` that `Err.println` wants cannot be projected from under capture checking.
 private def unimplemented(subcommand: Text)(using Cli, Resident): Execution =
   ambient(Fever.unimplemented(t"fever $subcommand"))
+
+// An editor's language server (doc/lsp.md §2): the editor speaks to this command's standard
+// streams, which are carried to the machine's hub and back until either end closes. The hub
+// serves the protocol; nothing of it is read here, and nothing but it is written to standard
+// output.
+private def lsp()(using Cli, Resident, Monitor): Execution =
+  import probates.cancelProbate
+
+  ambient:
+    // `Exit.Ok` is named in full, as in `stop`.
+    val outcome: rudiments.Exit.Ok.type | NoLanguageServer.type =
+      if pyrocosm.Editorway.launch(t"fever") then rudiments.Exit.Ok else
+        // A hub older than the language server has no door for an editor, and is not replaced
+        // while it runs; so the hub there is is named, and what starts it again from this build.
+        val hub: Text =
+          pyrocosm.pyrocosm.record.lay(t"no hub is running"): record =>
+            t"the hub is of Pyrocosm ${record.version}"
+
+        Err.println(t"fever: the language server in this machine's hub could not be reached ($hub)")
+        Err.println(t"fever: `fever hub restart` starts the hub again, from this build of Fever")
+        NoLanguageServer
+
+    outcome
 
 private def ps()(using Cli, Resident): Execution =
   val width: Int = Fever.columns

@@ -1,0 +1,18 @@
+id = "fever"
+name = "Fever"
+version = "0.1.0"
+schema_version = 1
+authors = ["Jon Pretty <jon.pretty@propensive.com>"]
+description = "Fever as the language server for Scala: what `fever lsp` answers, for Soundness code."
+repository = "https://github.com/propensive/fever"
+
+[language_servers.fever]
+name = "Fever"
+languages = ["Scala"]
+
+# The grammar, and in `languages/scala` the queries, are those of Zed's Scala extension
+# (scalameta/metals-zed 0.2.5), so that Fever does not need that extension, or the Metals it
+# brings, for a source to be coloured.
+[grammars.scala]
+repository = "https://github.com/tree-sitter/tree-sitter-scala"
+rev = "97aead18d97708190a51d4f551ea9b05b60641c9"

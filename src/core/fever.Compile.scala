@@ -56,9 +56,22 @@ object Compile:
   // The header's `classpath` entries, absolute: relative to the script's directory, as the
   // header promises, never to the daemon's.
   def entries(script: Path on Linux, header: Script): List[Text] =
-    val directory: Text = script.parent.let(_.encode).or(t"/")
+    entries(script.parent.let(_.encode).or(t"/"), header)
 
+  def entries(directory: Text, header: Script): List[Text] =
     header.classpath.map: entry => if entry.starts(t"/") then entry else directory + t"/" + entry
+
+  // What a script is compiled with, as the language server is to know it (the master design,
+  // §3.6): the options, and the classpath as paths, of which Fever's own is found once.
+  def options(header: Script): List[Text] = baseline + header.language.flag
+
+  private lazy val own: List[Text] =
+    import systems.javaBaseSystem
+
+    LocalClasspath.of(Classloader[Compile.type]).entries.bind: entry =>
+      Classpaths.path(entry).lay(Nil)(List(_))
+
+  def paths(entries: List[Text]): List[Text] = own + entries
 
   // The compile classpath: Fever's own, which under a host is the loader's and otherwise
   // `java.class.path`, with the header's entries after it.

@@ -1,0 +1,4 @@
+# What `cargo` builds, and what Zed builds of a dev extension.
+/target
+/grammars
+*.wasm

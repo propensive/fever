@@ -170,6 +170,19 @@ object settings:
     mvn"org.scala-lang:scala3-compiler_3:$scala",
     mvn"org.scala-lang:scala3-tasty-inspector_3:$scala")  // a script's entry point
 
+  // What the analysis is written with, beside the compiler: the half of the language server
+  // which reads trees (doc/lsp.md §8). It is loaded beneath the compiler, apart from the
+  // service, and only bytes cross between the two: so nothing of Pyrocosm's which runs a tool
+  // is among them, nor may be. What it has of Pyrocosm's is the vocabulary it answers in
+  // (`pyrocosm-counsel`, named where the module is), of which it has a copy of its own.
+  def analysisDeps(soundness: String) = Seq(
+    mvn"dev.propensive:anthology-driver:$soundness",         // the interactive session
+    mvn"dev.propensive:gastronomy-core:$soundness",          // digests, as Pyrocosm's are
+    mvn"dev.propensive:gossamer-core:$soundness",            // text
+    mvn"dev.propensive:harlequin-core:$soundness",           // the tokens, from Fever's trees
+    mvn"dev.propensive:parasite-core:$soundness",            // the parser's thread
+    mvn"dev.propensive:stratiform-core:$soundness")          // BinTEL, which it answers in
+
   def testDeps(soundness: String) = Seq(
     mvn"dev.propensive:probably-cli:$soundness",
     mvn"dev.propensive:probably-events:$soundness")
@@ -263,7 +276,7 @@ object fever extends Project:
   // Released as `dev.propensive:fever-core`: the compile library, the `lira.tool` implementation
   // and the daemon's commands. The contract it implements, `lira-tool`, is a release of
   // propensive/lira, pinned in etc/refs.
-  object core extends Component(), Pyrocosmic("fever"), Publishing:
+  object core extends Component(service), Pyrocosmic("fever"), Publishing:
     def mvnDeps = Task:
       settings.soundnessDeps(deps.soundness())
         ++ settings.anthologyDeps(deps.soundness())
@@ -274,13 +287,49 @@ object fever extends Project:
                mvn"dev.propensive:pyrocosm-compiler:${deps.pyrocosm()}",  // a notice as a diagnostic
                mvn"dev.propensive:lira-tool:${deps.lira()}")
 
+  // The analysis (doc/lsp.md §8): the documents of a workspace, and what is known of each by
+  // parsing it and by typing it. It knows the compiler, and of Pyrocosm only the vocabulary
+  // of the language server, in which it writes each answer; the service is to load it beneath
+  // the compiler's classes and speak to it in bytes, and until it does the two are on one
+  // classpath. It is released with the service, as `fever-analysis`.
+  object analysis extends Component(), Publishing:
+    def mvnDeps = Task:
+      settings.analysisDeps(deps.soundness())
+        ++ settings.compilerDeps(deps.proscala())
+        ++ Seq(mvn"dev.propensive:pyrocosm-counsel:${deps.pyrocosm()}")  // what it answers in
+
+  // The service (doc/lsp.md §2, §8): Fever's part in the language server, as a service of its
+  // daemon, which hears the front and has the analysis answer. It knows Pyrocosm and nothing of
+  // the compiler. `core` depends on it, since the daemon runs it, so it is released with
+  // `core`, as `fever-service`.
+  object service extends Component(analysis), Publishing:
+    def mvnDeps = Task:
+      settings.soundnessDeps(deps.soundness())
+        ++ Seq(mvn"dev.propensive:pyrocosm-lsp:${deps.pyrocosm()}")
+
+  // What a document of the suite's is typed against where a search which fails is to be
+  // explained: Frontier, and what Frontier is built on. It has no sources, and is no part of
+  // the suite's own classpath: its jars are named to the suite (`test.resources`), which
+  // gives them to the typer it is testing.
+  object explained extends Fork:
+    def sources = Task.Sources()
+    def mvnDeps = Task(Seq(mvn"dev.propensive:frontier-core:${deps.soundness()}"))
+
   // Fever's own suite, assembled into one jar that fume runs (`make test`, through
   // .pyrocosm/fume/config.tel) or plain `java` does (`make test-plain`, `fever.runTests`).
-  object test extends Component(core):
+  object test extends Component(core, analysis, service):
     def mvnDeps = Task:
       settings.testDeps(deps.soundness()) ++ Seq(mvn"dev.propensive:pyrocosm-harness:${deps.pyrocosm()}")
     def scalacPluginMvnDeps = Task(Seq(mvn"dev.propensive:probably-plugin:${deps.soundness()}"))
     def finalMainClass = "fever.runTests"
+
+    // The jars of `explained`, one to a line, where this build has them: so the suite is
+    // run where it was built, as fume and CI run it.
+    override def resources = Task:
+      val jars = explained.compileClasspath().map(_.path).filter(os.isFile(_))
+      val listing = Task.dest / "fever" / "explained.classpath"
+      os.write.over(listing, jars.map(_.toString + "\n").mkString, createFolders = true)
+      super.resources() ++ Seq(PathRef(Task.dest))
 
   // The invocation point, ALONE in its own module (`src/launcher/fever_launcher.scala` — just the
   // `@main def fever = externalize(run())`). It depends on `core` NOT as a Mill `moduleDep` but as
@@ -293,8 +342,13 @@ object fever extends Project:
       mvn"dev.propensive:fever-core:${core.publishVersion()}"
         +: (settings.soundnessDeps(deps.soundness())
             ++ settings.anthologyDeps(deps.soundness())
+            ++ settings.analysisDeps(deps.soundness())
             ++ settings.compilerDeps(deps.proscala())
-            ++ Seq(mvn"dev.propensive:pyrocosm-cli:${deps.pyrocosm()}",
+            ++ Seq(mvn"dev.propensive:fever-analysis:${core.publishVersion()}",
+                   mvn"dev.propensive:fever-service:${core.publishVersion()}",
+                   mvn"dev.propensive:pyrocosm-counsel:${deps.pyrocosm()}",
+                   mvn"dev.propensive:pyrocosm-lsp:${deps.pyrocosm()}",
+                   mvn"dev.propensive:pyrocosm-cli:${deps.pyrocosm()}",
                    mvn"dev.propensive:pyrocosm-script:${deps.pyrocosm()}",
                    mvn"dev.propensive:pyrocosm-terminal:${deps.pyrocosm()}",
                    mvn"dev.propensive:pyrocosm-compiler:${deps.pyrocosm()}",
@@ -313,7 +367,7 @@ object fever extends Project:
 // snapshot` publishes an unreleased build for a dependent repository to pin.
 object release extends Module:
   def modules: Seq[PublishModule] =
-    Seq(fever.core)
+    Seq(fever.core, fever.analysis, fever.service)
 
   private def withDescriptors(source: os.Path, target: os.Path, entries: Seq[(String, os.Path)])
   :   Unit =

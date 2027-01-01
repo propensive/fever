@@ -10,9 +10,10 @@ repository = "https://github.com/propensive/fever"
 name = "Fever"
 languages = ["Scala"]
 
-# The grammar, and in `languages/scala` the queries, are those of Zed's Scala extension
-# (scalameta/metals-zed 0.2.5), so that Fever does not need that extension, or the Metals it
-# brings, for a source to be coloured.
+# The grammar is propensive/scala-grammar, which is tree-sitter-scala made to read every
+# source of Soundness, and without Scala 2's syntax. The queries, in `languages/scala`, are
+# those of Zed's Scala extension (scalameta/metals-zed 0.2.5) with what that grammar adds. So
+# Fever does not need that extension, or the Metals it brings, for a source to be coloured.
 [grammars.scala]
-repository = "https://github.com/tree-sitter/tree-sitter-scala"
-rev = "f1a92e8da826ef8125bc20bd89cecd284d467195"
+repository = "https://github.com/propensive/scala-grammar"
+rev = "c62143f71f02ba9894f1555ab63046b12c3f6b14"

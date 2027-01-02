@@ -75,9 +75,10 @@ object Counsellor:
   val linger: Long = 300000L
   val spare: Int = 2
 
-  // The options of the parser a document is of until its configuration is heard: Soundness's
-  // own syntax, capture sets among it, and the library, which the compiler will not start
-  // without.
+  // The options of the parser a document is of until its configuration is heard: every
+  // syntax a source might be written in, since which of them its module allows is not yet
+  // known, and an error for a keyword its module does allow would be a false one; and the
+  // library, which the compiler will not start without.
   def standing: List[Text] =
     val library: List[Text] =
       try
@@ -90,9 +91,57 @@ object Counsellor:
       List
         ( t"-new-syntax", t"-experimental", t"-Ycc-new",
           t"-language:experimental.captureChecking",
-          t"-language:experimental.separationChecking" )
+          t"-language:experimental.separationChecking",
+          t"-language:experimental.modularity",
+          t"-language:experimental.erasedDefinitions",
+          t"-language:experimental.into",
+          t"-language:experimental.subCases",
+          t"-language:experimental.multiSpreads",
+          t"-language:experimental.inlineTraits" )
 
     library + syntax
+
+  // A module's options as an editor's compiler takes them: without its compiler plugins.
+  // The compiler an editor is answered from stops once a source is typed, and a plugin
+  // which places itself before a later phase (`pickler`, as most do) cannot be scheduled
+  // in it: the compiler throws, and nothing is typed. What a plugin says of a source is
+  // heard when the module is built.
+  def editing(options: List[Text]): List[Text] =
+    options.filter: option => !option.starts(t"-Xplugin") && !option.starts(t"-P:")
+
+  // How long a document may be open, in milliseconds, before it is said of it that nothing
+  // has said what it is compiled with: whoever says so is asked as it is opened, and is heard
+  // within a moment if there is anyone.
+  val grace: Long = 1500L
+
+  // What is said of a document whose types are not checked, so that a text with no error
+  // shown is not taken for one which has none: that nothing has said what it is compiled
+  // with; and that what it is compiled against is not there yet.
+  val unconfigured: Text =
+    t"No build configuration: only this file's syntax is checked. Nothing has said what it " +
+      t"is compiled with, so its types are not checked, and no error of theirs is shown."
+
+  val awaiting: Text =
+    t"What this file is compiled against has not been built: only its syntax is checked " +
+      t"until it has been."
+
+  // Where that is said: the first `package` line of the text, or its first line if it has
+  // none, from its start to its end.
+  def heading(text: Text): (Int, Int) =
+    val string: String = text.s
+
+    def ending(start: Int): Int =
+      val next: Int = string.indexOf('\n', start)
+      if next < 0 then string.length else next
+
+    @_root_.scala.annotation.tailrec
+    def recur(start: Int): Int =
+      if start >= string.length then 0
+      else if string.startsWith("package ", start) then start
+      else recur(ending(start) + 1)
+
+    val start: Int = recur(0)
+    (start, ending(start))
 
   // How much of the heap is in use, in bytes. `settled`, it is after a collection made now,
   // which costs a pause, and is what an allowance is held against. Otherwise it is what the
@@ -219,7 +268,7 @@ object Counsellor:
   def daemon(release: Text, own: (Text, Text) -> Optional[Own] = (path, text) => Unset)
   :   Counsellor =
 
-    Counsellor(release, List(t"fever", t"about"), standing, own = own)
+    Counsellor(release, List(t"fever", t"about"), standing, own = own, grace = grace)
 
   // A document an editor has open: whose it is; whether the last slice of the parser's
   // diagnostics published for it had nothing in it, and the last of the typer's; and the
@@ -234,7 +283,8 @@ class Counsellor
     capacity: Int  = Counsellor.capacity,
     linger:   Long = Counsellor.linger,
     own:      (Text, Text) -> Optional[Counsellor.Own] = (path, text) => Unset,
-    means:    Counsellor.Means = Counsellor.Means() )
+    means:    Counsellor.Means = Counsellor.Means(),
+    grace:    Optional[Long] = Unset )
 extends LspService(t"fever", release):
 
   import Counsellor.{Held, Own, Self}
@@ -294,6 +344,44 @@ extends LspService(t"fever", release):
   // The workspace a document is of.
   private def home(subject: Held): Optional[Workspace] =
     subject.home.lay(workspace): key => Optional(homes.get(key))
+
+  // A document whose types are not checked is said to be so, in the typer's place, which
+  // says nothing of it: as a warning if nothing has said what it is compiled with, and as
+  // something to know if what it is compiled against is not there yet. What the typer says
+  // once there is one takes its place. Nothing is said if the service was made to say
+  // nothing of this (`grace`).
+  private def caution(document: Text): Unit = if grace.present then
+    Optional(held.get(document)).let: subject =>
+      val unready: Boolean = subject.home.lay(false)(_.ends(t"(unready)"))
+
+      if subject.home.absent || unready then
+        home(subject).let(_.revision(document)).let: revision =>
+          val (start, end) = Counsellor.heading(revision.text)
+
+          val finding: pyrocosm.Finding =
+            if unready
+            then pyrocosm.Finding(pyrocosm.Gravity.Information, Counsellor.awaiting, start, end)
+            else pyrocosm.Finding(pyrocosm.Gravity.Warning, Counsellor.unconfigured, start, end)
+
+          publish
+            ( subject.session, subject.path, Grade.Typer, revision.version, Unset,
+              pyrocosm.Findings(List(finding)) )
+
+          held.replace(document, subject, subject.copy(sound = false)).unit
+
+  // The same, once a document has been open for long enough that whoever says what it is
+  // compiled with would have been heard.
+  private def await(document: Text): Unit = grace.let: grace =>
+    if grace <= 0L then caution(document) else
+      val thread: Thread = Thread(new Runnable:
+        def run(): Unit =
+          try
+            Thread.sleep(grace)
+            caution(document)
+          catch case _: Exception => ())
+
+      thread.setDaemon(true)
+      thread.start()
 
   // A document is a path within a session: two editors may have one file open, as two texts.
   private def name(session: Text, path: Text): Text = t"$session $path"
@@ -378,9 +466,9 @@ extends LspService(t"fever", release):
       configuration.classpath.filter: entry => configuration.output.lay(true)(_ != entry)
 
     val stated: List[Text] =
-      if classpath.nil then configuration.options else
+      if classpath.nil then Counsellor.editing(configuration.options) else
         val separator: Text = java.io.File.pathSeparator.nn.tt
-        configuration.options + List(t"-classpath", classpath.join(separator))
+        Counsellor.editing(configuration.options) + List(t"-classpath", classpath.join(separator))
 
     val sources: Optional[List[Text]] = if configuration.ready then configuration.sources else Unset
     val name: Text = t"fever-parser ${configuration.module}"
@@ -631,6 +719,7 @@ extends LspService(t"fever", release):
           ( document, shown, version, Counsellor.source(path), session )
 
       said.let(settle(session, path, _))
+      await(document)
 
   // A document's configuration: it is of that configuration's workspace from now on, with
   // the text it has. One which is not ready is parsed with its options, and typed when it is
@@ -657,6 +746,7 @@ extends LspService(t"fever", release):
 
             vacate(subject.home)
             husband()
+            if !configuration.ready then caution(document)
 
   // Edits which are not of the text held mean Fever's copy has parted from the editor's, and
   // nothing true can be said of it: the document is let go, and the front asked to open it
@@ -672,6 +762,7 @@ extends LspService(t"fever", release):
         val rested: Boolean = workspace.parked
         val fits: Boolean = revise(workspace, session, path, version, made)
         roused(workspace, rested)
+        if fits then caution(document)
 
         if !fits then
           selves.remove(document)

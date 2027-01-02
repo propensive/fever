@@ -329,6 +329,57 @@ object ServiceTests extends Suite(m"Fever service tests") uses soundness.threads
 
       . assert(_ == (true, 0))
 
+    suite(m"A document whose types are not checked"):
+      // What is said in the typer's place of a document: how grave it is, and where.
+      def cautioned(front: Front): Optional[(pyrocosm.Gravity, Optional[Int], Optional[Int])] =
+        front.next().let: parcel =>
+          parcel.message match
+            case Counsel.Publish(_, _, Grade.Typer, _, _, _) =>
+              parcel.payload.let(Counsels.findings(_)).let(_.findings).let:
+                case finding :: Nil => (finding.gravity, finding.start, finding.end)
+                case _              => Unset
+
+            case _ =>
+              cautioned(front)
+
+      val lone: Text = t"// Nothing builds this\npackage example\n\nobject Lone\n"
+
+      val said = supervise:
+        val service: Counsellor =
+          Counsellor(t"1.2.3", List(t"fever", t"daemon"), options, grace = 0L)
+
+        val (near, far) = Liaison.pair()
+        val front: Front = Front(far)
+        val conversing = async(service.converse(near))
+        front.message()
+        front.say(Counsel.Opened(t"otter", path, t"scala", 1, Unset), Counsels.payload(lone))
+        val alone = cautioned(front)
+
+        front.say
+          ( Counsel.Configured
+              ( t"otter", path, t"/example/build.tel", t"example/core", t"jvm", t"scala",
+                t"1.2.3", options, Nil, Nil, Unset, false, t"stamp-1" ) )
+
+        val waiting = cautioned(front)
+        front.close()
+        conversing.await()
+        (alone, waiting)
+
+      test(m"one which nothing configures is warned of, on the line of its package"):
+        said(0)
+
+      . assert(_ == (pyrocosm.Gravity.Warning, 23, 38))
+
+      test(m"one whose module is not yet built against is said to be, as something to know"):
+        said(1)
+
+      . assert(_ == (pyrocosm.Gravity.Information, 23, 38))
+
+      test(m"a text with no package is spoken of on its first line"):
+        Counsellor.heading(t"object Lone\n\nobject Other\n")
+
+      . assert(_ == (0, 11))
+
     suite(m"The service"):
       val served: Served = supervise:
         val service: Counsellor = Counsellor(t"1.2.3", List(t"fever", t"daemon"), options)

@@ -249,6 +249,31 @@ class Holder(val first: Object^, val second: Object^, val none: Object^{}):
 
       . assert(_ == Nil)
 
+      test(m"a text is read in every syntax before its module's options are known"):
+        val text: Text =
+          t"""package example
+
+class Box(tracked val value: AnyRef^):
+  consume def take(): Unit = ()
+  update def put(next: Int): Unit = ()
+
+def kept(erased proof: Int): Unit = ()
+def lent(box: Box^): Box^{box} = box
+"""
+
+        Parsing(Counsellor.standing).let: parsing =>
+          parsing.parse(t"/example/Box.scala", Revision(text, 1)).remarks.map(_.message)
+
+      . assert(_ == Nil)
+
+      test(m"an editor's compiler is given a module's options without its plugins"):
+        Counsellor.editing
+          ( List
+              ( t"-deprecation", t"-Xplugin:/store/flare.jar", t"-P:flare:strict",
+                t"-language:experimental.modularity", t"-Xplugin:/store/probably.jar" ) )
+
+      . assert(_ == List(t"-deprecation", t"-language:experimental.modularity"))
+
       test(m"a parse is of the revision it was given"):
         parsing.parse(t"/example/Example.scala", Revision(sound, 12)).version
 
